@@ -16,6 +16,8 @@ export interface ChannelAccessResult {
   canManageMessages: boolean;
   /** Tiene ADD_REACTIONS: puede agregar reacciones con emojis en el canal. */
   canAddReactions: boolean;
+  /** Nivel de boost del servidor del canal (0 a 3; lo decide Payments). Opcional: Core anterior no lo manda. */
+  boostLevel?: number;
 }
 
 export interface VisibleChannels {
@@ -32,6 +34,7 @@ interface AccessResponseBody {
   mentionable_role_ids?: unknown;
   can_manage_messages?: boolean;
   can_add_reactions?: boolean;
+  boost_level?: number;
 }
 
 /** Una lista de strings, o vacía si no vino (Core anterior a #46) o no tiene esa forma. */
@@ -84,6 +87,7 @@ export class PermissionService {
           mentionableRoleIds: body?.can_mention_everyone === true ? stringList(body?.mentionable_role_ids) : [],
           canManageMessages: body?.can_manage_messages === true,
           canAddReactions: body?.can_add_reactions === true,
+          boostLevel: typeof body?.boost_level === 'number' ? body.boost_level : 0,
         };
       }
       case 403:
