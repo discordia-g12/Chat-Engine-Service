@@ -3,7 +3,7 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { channelAccessGuard } from '../helpers/auth';
 import { ForbiddenError, PayloadTooLargeError, ValidationError } from '../errors';
-import { StorageService, MAX_ATTACHMENT_SIZE } from '../services/StorageService';
+import { StorageService, MAX_UPLOAD_SIZE, attachmentLimitFor, tooLargeMessage } from '../services/StorageService';
 import { fileSystem as fs } from '../helpers/fs';
 import { ConversationService } from '../services/ConversationService';
 import { isDmChannel } from '../helpers/directMessages';
@@ -11,7 +11,8 @@ import { isDmChannel } from '../helpers/directMessages';
 export default async function attachmentsPlugin(app: FastifyInstance) {
   await app.register(multipart, {
     limits: {
-      fileSize: MAX_ATTACHMENT_SIZE,
+      // El máximo posible (servidores con nivel 2 de boost); el de cada pedido se aplica abajo
+      fileSize: MAX_UPLOAD_SIZE,
       files: 1,
     },
   });
@@ -56,16 +57,19 @@ export default async function attachmentsPlugin(app: FastifyInstance) {
         throw new ValidationError('No file was uploaded');
       }
 
+      // 10 MB, o 25 MB si el servidor tiene nivel 2 de boost (lo informa Server-Roles en el acceso al canal).
+      // Los DMs no tienen servidor: 10 MB. TODO Premium: con Premium personal, el mayor de los dos (50 MB)
+      const limit = attachmentLimitFor(req.channelAccess?.boostLevel ?? 0);
       const buffer = await fileData.toBuffer();
-      if (fileData.file.truncated || buffer.length > MAX_ATTACHMENT_SIZE) {
-        throw new PayloadTooLargeError('El archivo supera el tamaño máximo permitido de 10 MB.');
+      if (fileData.file.truncated || buffer.length > limit) {
+        throw new PayloadTooLargeError(tooLargeMessage(limit));
       }
 
-      const attachment = await StorageService.saveAttachment(channelId, {
-        filename: fileData.filename,
-        mimetype: fileData.mimetype,
-        data: buffer,
-      });
+      const attachment = await StorageService.saveAttachment(
+        channelId,
+        { filename: fileData.filename, mimetype: fileData.mimetype, data: buffer },
+        limit
+      );
 
       reply.status(201);
       return attachment;

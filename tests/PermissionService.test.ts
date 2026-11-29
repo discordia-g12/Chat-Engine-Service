@@ -39,7 +39,16 @@ describe('PermissionService', () => {
       mentionableRoleIds: [],
       canManageMessages: false,
       canAddReactions: false,
+      // Core anterior no manda boost_level: nivel 0
+      boostLevel: 0,
     });
+  });
+
+  it('returns the server boost level (200, boost_level 2)', async () => {
+    mock.method(globalThis, 'fetch', async () => ok({ server_id: 'srv-1', can_send: true, boost_level: 2 }));
+
+    const result = await PermissionService.getChannelAccess('user-1', 'channel-1');
+    assert.strictEqual(result.boostLevel, 2);
   });
 
   it('returns whether the user can add reactions (200, can_add_reactions true)', async () => {

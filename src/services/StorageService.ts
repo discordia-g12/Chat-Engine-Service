@@ -7,6 +7,20 @@ import { fileSystem as fs } from '../helpers/fs';
 import { presignS3Get, s3Host, s3ObjectPath } from '../helpers/s3Presign';
 
 export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
+/** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-001 de Payments §2.10). */
+export const BOOSTED_ATTACHMENT_SIZE = 25 * 1024 * 1024;
+export const BOOSTED_ATTACHMENT_LEVEL = 2;
+/** El máximo que acepta el parser de multipart: el límite de cada pedido se aplica después, según el servidor. */
+export const MAX_UPLOAD_SIZE = BOOSTED_ATTACHMENT_SIZE;
+
+/** Límite de un adjunto según el nivel de boost del servidor (los DMs no tienen servidor: 10 MB). */
+export function attachmentLimitFor(boostLevel = 0): number {
+  return boostLevel >= BOOSTED_ATTACHMENT_LEVEL ? BOOSTED_ATTACHMENT_SIZE : MAX_ATTACHMENT_SIZE;
+}
+
+export function tooLargeMessage(limit: number): string {
+  return `El archivo supera el tamaño máximo permitido de ${Math.round(limit / (1024 * 1024))} MB.`;
+}
 
 /** Validez de la URL firmada de un adjunto. */
 export const ATTACHMENT_URL_TTL_SECONDS = 24 * 60 * 60;
@@ -61,9 +75,9 @@ export class StorageService {
     return this.s3Client;
   }
 
-  static validate(filename: string, mimetype: string, size?: number): void {
-    if (size !== undefined && size > MAX_ATTACHMENT_SIZE) {
-      throw new PayloadTooLargeError('El archivo supera el tamaño máximo permitido de 10 MB.');
+  static validate(filename: string, mimetype: string, size?: number, limit: number = MAX_ATTACHMENT_SIZE): void {
+    if (size !== undefined && size > limit) {
+      throw new PayloadTooLargeError(tooLargeMessage(limit));
     }
 
     const ext = path.extname(filename || '').toLowerCase();
@@ -137,11 +151,13 @@ export class StorageService {
 
   static async saveAttachment(
     channelId: string,
-    file: { filename: string; mimetype: string; data: Buffer }
+    file: { filename: string; mimetype: string; data: Buffer },
+    /** Límite del servidor del canal (attachmentLimitFor). Por defecto, el general de 10 MB. */
+    limit: number = MAX_ATTACHMENT_SIZE
   ): Promise<MessageAttachmentPayload> {
     const { filename, mimetype, data } = file;
 
-    this.validate(filename, mimetype, data.length);
+    this.validate(filename, mimetype, data.length, limit);
 
     const id = `att-${crypto.randomUUID()}`;
     const ext = path.extname(filename || '').toLowerCase();

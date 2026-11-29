@@ -2,7 +2,12 @@ import { describe, it, after, mock } from 'node:test';
 import assert from 'node:assert';
 import path from 'node:path';
 import { S3Client } from '@aws-sdk/client-s3';
-import { StorageService, MAX_ATTACHMENT_SIZE } from '../src/services/StorageService';
+import {
+  StorageService,
+  MAX_ATTACHMENT_SIZE,
+  BOOSTED_ATTACHMENT_SIZE,
+  attachmentLimitFor,
+} from '../src/services/StorageService';
 import { PayloadTooLargeError, ValidationError } from '../src/errors';
 import { fileSystem as fs } from '../src/helpers/fs';
 
@@ -15,6 +20,22 @@ describe('StorageService', () => {
     if (fs.existsSync(tmpUploadDir)) {
       await fs.promises.rm(tmpUploadDir, { recursive: true, force: true });
     }
+  });
+
+  describe('attachmentLimitFor', () => {
+    it('10 MB hasta el nivel 1 de boost, 25 MB desde el nivel 2', () => {
+      assert.deepStrictEqual(
+        [0, 1, 2, 3].map((level) => attachmentLimitFor(level)),
+        [MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE, BOOSTED_ATTACHMENT_SIZE, BOOSTED_ATTACHMENT_SIZE]
+      );
+      assert.strictEqual(attachmentLimitFor(), MAX_ATTACHMENT_SIZE);
+    });
+
+    it('validate respeta el límite que se le pasa', () => {
+      assert.doesNotThrow(() =>
+        StorageService.validate('big.zip', 'application/zip', 20 * 1024 * 1024, BOOSTED_ATTACHMENT_SIZE)
+      );
+    });
   });
 
   describe('validate', () => {
