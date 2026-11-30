@@ -1,4 +1,4 @@
-import { NotFoundError, UpstreamUnavailableError } from '../errors';
+import { ForbiddenError, NotFoundError, UpstreamUnavailableError } from '../errors';
 
 export interface ChannelAccessResult {
   /** Puede ver el canal: abrir el WebSocket y leer el historial. */
@@ -183,5 +183,58 @@ export class PermissionService {
       });
     }
     return userIds;
+  }
+
+  /**
+   * Pregunta a Server-Roles si el texto contiene palabras prohibidas del servidor del canal
+   * (`POST /internal/channels/{id}/check-message`). Lo que diga la lista se lee en cada mensaje, así que un
+   * cambio de la lista rige desde el mensaje siguiente.
+   *
+   * @returns null si el mensaje se puede publicar; si no, el motivo para mostrarle al autor
+   * @throws NotFoundError si el canal no existe (un DM no tiene servidor: no hay que consultarlo)
+   * @throws ForbiddenError si el servidor está suspendido
+   * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
+   */
+  static async checkMessageContent(channelId: string, content: string): Promise<string | null> {
+    if (!channelId) {
+      throw new Error('Channel ID is required to check message content');
+    }
+
+    const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
+    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/check-message`;
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+    } catch (cause) {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', { cause });
+    }
+
+    if (response.status === 404) {
+      throw new NotFoundError('Channel not found');
+    }
+    if (response.status === 403) {
+      throw new ForbiddenError('User does not have permission to send messages in this channel');
+    }
+
+    let body: { allowed?: unknown; reason?: unknown } | null = null;
+    if (response.status === 200) {
+      try {
+        body = (await response.json()) as { allowed?: unknown; reason?: unknown } | null;
+      } catch {
+        body = null;
+      }
+    }
+    if (typeof body?.allowed !== 'boolean') {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', {
+        cause: new Error(`Core service returned an unexpected check-message response (status ${response.status})`),
+      });
+    }
+    if (body.allowed) return null;
+    return typeof body.reason === 'string' && body.reason ? body.reason : 'Message contains banned words';
   }
 }

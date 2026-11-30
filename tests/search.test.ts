@@ -25,6 +25,7 @@ describe('Message search (GET /servers/:serverId/messages/search)', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       lastCoreUrl = urlStr;
       if (coreDown) throw new Error('fetch failed');

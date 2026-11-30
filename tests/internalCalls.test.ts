@@ -26,6 +26,7 @@ describe('Rutas internas de llamadas privadas (#50)', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      if (String(input).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const url = new URL(input.toString());
       const json = (body: unknown) => ({ status: 200, json: async () => body }) as Response;
       if (authDown) throw new Error('fetch failed');

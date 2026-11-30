@@ -259,4 +259,68 @@ describe('PermissionService', () => {
       await assert.rejects(PermissionService.getServerMemberIds(''), /Server ID is required/);
     });
   });
+
+  describe('checkMessageContent', () => {
+    it('posts the text to /check-message of the channel', async () => {
+      let calledUrl = '';
+      let init: RequestInit | undefined;
+      mock.method(globalThis, 'fetch', async (url: string | URL | Request, options?: RequestInit) => {
+        calledUrl = url.toString();
+        init = options;
+        return ok({ allowed: true, reason: null });
+      });
+
+      await PermissionService.checkMessageContent('channel 1', 'hola');
+      assert.match(calledUrl, /\/internal\/channels\/channel%201\/check-message$/);
+      assert.strictEqual(init?.method, 'POST');
+      assert.deepStrictEqual(JSON.parse(String(init?.body)), { content: 'hola' });
+    });
+
+    it('returns null when the message is allowed', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: true, reason: null }));
+      assert.strictEqual(await PermissionService.checkMessageContent('channel-1', 'hola'), null);
+    });
+
+    it('returns the reason when the message has banned words', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: false, reason: 'Tu mensaje no se envió' }));
+      assert.strictEqual(await PermissionService.checkMessageContent('channel-1', 'mala'), 'Tu mensaje no se envió');
+    });
+
+    it('uses a default reason if Core does not send one', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: false }));
+      assert.strictEqual(await PermissionService.checkMessageContent('channel-1', 'mala'), 'Message contains banned words');
+    });
+
+    it('fails with NotFoundError if the channel does not exist (404)', async () => {
+      mock.method(globalThis, 'fetch', async () => ({ status: 404 }) as Response);
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'NotFoundError' });
+    });
+
+    it('fails with ForbiddenError if the server is suspended (403)', async () => {
+      mock.method(globalThis, 'fetch', async () => ({ status: 403 }) as Response);
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'ForbiddenError' });
+    });
+
+    it('fails as unavailable if Core is down', async () => {
+      mock.method(globalThis, 'fetch', async () => {
+        throw new Error('fetch failed');
+      });
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'UpstreamUnavailableError' });
+    });
+
+    it('fails as unavailable on an unexpected status or body', async () => {
+      mock.method(globalThis, 'fetch', async () => ({ status: 500 }) as Response);
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'UpstreamUnavailableError' });
+
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: 'yes' }));
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'UpstreamUnavailableError' });
+
+      mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => { throw new Error('no body'); } }) as unknown as Response);
+      await assert.rejects(PermissionService.checkMessageContent('channel-1', 'hola'), { name: 'UpstreamUnavailableError' });
+    });
+
+    it('requires a channel id', async () => {
+      await assert.rejects(PermissionService.checkMessageContent('', 'hola'), /Channel ID is required/);
+    });
+  });
 });
