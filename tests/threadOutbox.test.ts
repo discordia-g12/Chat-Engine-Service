@@ -19,7 +19,8 @@ describe('ThreadOutbox (D3: avisos que no se pierden, D4: contador que se recupe
 
   before(async () => {
     originalFetch = globalThis.fetch;
-    mock.method(globalThis, 'fetch', async () => {
+    mock.method(globalThis, 'fetch', async (checkUrl: string | URL | Request) => {
+      if (String(checkUrl).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       if (coreDown) throw new Error('fetch failed');
       return { status: 200, json: async () => ({ user_ids: ['alice', 'bob', 'carol'] }) } as Response;
     });

@@ -17,6 +17,7 @@ describe('WebSocket Endpoints', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       const access = (body: object) => ({ status: 200, json: async () => ({ server_id: 'srv-1', ...body }) }) as Response;
       if (urlStr.includes('banned-user')) {

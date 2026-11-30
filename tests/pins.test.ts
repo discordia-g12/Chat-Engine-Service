@@ -25,6 +25,7 @@ describe('Pinned messages (PUT|DELETE /channels/:channelId/messages/:messageId/p
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       if (urlStr.includes('/internal/users/')) {
         const userId = urlStr.split('/internal/users/')[1].split('/')[0];

@@ -385,6 +385,21 @@ export class ChatService {
   }
 
   /**
+   * Palabras prohibidas del servidor (las define un moderador en Server-Roles). Solo canales de servidor: un DM
+   * no tiene servidor y Core respondería 404. Un mensaje sin texto (solo adjuntos) no se consulta.
+   *
+   * @throws ForbiddenError (code MESSAGE_BLOCKED) con el motivo para el autor si el texto no se puede publicar
+   * @throws UpstreamUnavailableError si Core no responde: igual que con los permisos, no se publica
+   */
+  private static async assertNoBannedWords(channelId: string, content: unknown): Promise<void> {
+    if (isDmChannel(channelId) || typeof content !== 'string' || content.trim().length === 0) return;
+    const reason = await PermissionService.checkMessageContent(channelId, content);
+    if (reason) {
+      throw new ForbiddenError(reason, { code: 'MESSAGE_BLOCKED' });
+    }
+  }
+
+  /**
    * Valida un mensaje sin guardarlo. El primer mensaje de un DM se valida antes de crear la conversación,
    * para no dejarla vacía si el texto no sirve.
    */
@@ -433,6 +448,10 @@ export class ChatService {
         throw new ForbiddenError('User does not have permission to send messages in this channel');
       }
     }
+
+    // Palabras prohibidas del servidor: el mensaje no se guarda y el autor recibe el motivo.
+    // Solo se omite en los llamados internos con skipCheck (hoy, los DMs, que no tienen lista).
+    if (!skipPermissionCheck) await ChatService.assertNoBannedWords(channelId, content);
 
     const replyTo = replyToId == null ? undefined : await resolveReplyTo(channelId, replyToId, thread?.parentId);
 
@@ -581,6 +600,9 @@ export class ChatService {
     if (/\x00/.test(newContent)) {
       throw new ValidationError('Message cannot contain null characters');
     }
+
+    // Editar no es una forma de esquivar la lista de palabras prohibidas
+    await ChatService.assertNoBannedWords(channelId, trimmed);
 
     const parsed = parseMentions(trimmed);
     let roleIds: string[] = [];

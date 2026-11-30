@@ -27,6 +27,7 @@ describe('Attachments Plugin & Storage Endpoints', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       if (urlStr.includes('banned-user') || urlStr.includes('no-access')) {
         return { status: 403 } as Response;
