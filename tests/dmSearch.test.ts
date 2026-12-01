@@ -25,6 +25,7 @@ describe('Message search in a DM or channel (GET /channels/:channelId/messages/s
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      if (String(input).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const url = new URL(input.toString());
       const json = (body: unknown) => ({ status: 200, json: async () => body }) as Response;
       const canonical = url.pathname.match(/^\/internal\/users\/(.+)\/canonical$/);

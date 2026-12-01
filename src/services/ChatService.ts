@@ -14,6 +14,7 @@ import {
 } from '../helpers/search';
 import { EventConsumer } from './EventConsumer';
 import { ThreadOutbox } from './ThreadOutbox';
+import { StorageService } from './StorageService';
 
 /** Menciones que notifican. Un @everyone o un rol sin permiso queda en el texto pero no acá. */
 export interface MessageMentions {
@@ -35,6 +36,9 @@ export interface MessageReactionPayload {
   count: number;
   users: string[];
   emojiId?: string;
+  /** Solo en emojis personalizados: imagen y si es animado. */
+  imageUrl?: string;
+  animated?: boolean;
 }
 
 export interface MessagePayload {
@@ -217,6 +221,22 @@ async function findSearchPage(channelIds: string[], search: NormalizedSearch): P
   return { messages: page, hasMore, nextCursor: hasMore ? page[page.length - 1].id : null };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type IReactionLike = NonNullable<IMessage['reactions']>[number];
+
+/** La misma reacción con otra lista de usuarios (conserva la copia del emoji personalizado). */
+function withUsers(r: IReactionLike, users: string[]): IReactionLike {
+  return {
+    emoji: r.emoji,
+    count: users.length,
+    users,
+    emojiId: r.emojiId,
+    emojiImageUrl: r.emojiImageUrl,
+    emojiAnimated: r.emojiAnimated,
+  };
+}
+
 /** Lo que excluye las respuestas de hilo de las consultas del canal (historial, reconexión, no leídos). */
 export const NOT_A_THREAD_REPLY = { threadParentId: { $exists: false } } as const;
 
@@ -241,7 +261,8 @@ export function toPayload(msg: IMessage): MessagePayload {
           attachments: msg.attachments.map((att) => ({
             id: att.id,
             name: att.name,
-            url: att.url,
+            // En S3 el adjunto es privado: sale con una URL firmada que vence (StorageService)
+            url: StorageService.signAttachmentUrl(att.url, msg.channelId),
             size: att.size,
             contentType: att.contentType,
           })),
@@ -252,7 +273,9 @@ export function toPayload(msg: IMessage): MessagePayload {
           emoji: r.emoji,
           count: r.count ?? r.users.length,
           users: r.users ?? [],
-          ...(r.emojiId ? { emojiId: r.emojiId } : {}),
+          ...(r.emojiId
+            ? { emojiId: r.emojiId, imageUrl: r.emojiImageUrl, animated: r.emojiAnimated === true }
+            : {}),
         }))
       : [],
     // Siempre viaja `pinned` (también en false) para que un desfijado pise el estado del cliente.
@@ -383,6 +406,21 @@ export class ChatService {
   }
 
   /**
+   * Palabras prohibidas del servidor (las define un moderador en Server-Roles). Solo canales de servidor: un DM
+   * no tiene servidor y Core respondería 404. Un mensaje sin texto (solo adjuntos) no se consulta.
+   *
+   * @throws ForbiddenError (code MESSAGE_BLOCKED) con el motivo para el autor si el texto no se puede publicar
+   * @throws UpstreamUnavailableError si Core no responde: igual que con los permisos, no se publica
+   */
+  private static async assertNoBannedWords(channelId: string, content: unknown): Promise<void> {
+    if (isDmChannel(channelId) || typeof content !== 'string' || content.trim().length === 0) return;
+    const reason = await PermissionService.checkMessageContent(channelId, content);
+    if (reason) {
+      throw new ForbiddenError(reason, { code: 'MESSAGE_BLOCKED' });
+    }
+  }
+
+  /**
    * Valida un mensaje sin guardarlo. El primer mensaje de un DM se valida antes de crear la conversación,
    * para no dejarla vacía si el texto no sirve.
    */
@@ -431,6 +469,11 @@ export class ChatService {
         throw new ForbiddenError('User does not have permission to send messages in this channel');
       }
     }
+
+    // Palabras prohibidas del servidor: el mensaje no se guarda y el autor recibe el motivo.
+    // Va siempre, también con skipCheck: el WebSocket, el REST y los hilos lo mandan en true porque el permiso
+    // ya se validó, pero eso no cubre el contenido. Los DMs se excluyen dentro (no tienen lista).
+    await ChatService.assertNoBannedWords(channelId, content);
 
     const replyTo = replyToId == null ? undefined : await resolveReplyTo(channelId, replyToId, thread?.parentId);
 
@@ -579,6 +622,9 @@ export class ChatService {
     if (/\x00/.test(newContent)) {
       throw new ValidationError('Message cannot contain null characters');
     }
+
+    // Editar no es una forma de esquivar la lista de palabras prohibidas
+    await ChatService.assertNoBannedWords(channelId, trimmed);
 
     const parsed = parseMentions(trimmed);
     let roleIds: string[] = [];
@@ -737,21 +783,36 @@ export class ChatService {
   /**
    * Alterna (agrega o retira) la reacción de un usuario a un mensaje con un emoji (CA 1, CA 2, CA 3).
    *
+   * Con `emojiId` la reacción es con un emoji personalizado del servidor: se busca por id (no por texto) y, al
+   * agregarla, Server-Roles confirma que el emoji está activo y es de este servidor. Retirar la propia no consulta
+   * nada, así que se puede sacar una reacción de un emoji ya eliminado. La primera reacción guarda una copia
+   * (nombre, imagen, animado) para que el historial siga mostrándola aunque el emoji se elimine.
+   *
    * @param userId Usuario que reacciona
    * @param channelId Canal donde reside el mensaje
    * @param messageId ID del mensaje al que se reacciona
-   * @param emoji Emoji con el cual se reacciona
+   * @param emoji Emoji con el cual se reacciona (se ignora si viene `emojiId`)
    * @param canAddReactions Si el usuario tiene permiso ADD_REACTIONS en el canal
+   * @param emojiId Id del emoji personalizado del servidor, si es uno
    */
   static async toggleReaction(
     userId: string,
     channelId: string,
     messageId: string,
     emoji: string,
-    canAddReactions = true
+    canAddReactions = true,
+    emojiId?: string
   ): Promise<MessagePayload> {
+    const customId = typeof emojiId === 'string' ? emojiId.trim() : '';
+    if (emojiId !== undefined && emojiId !== null && !UUID_PATTERN.test(customId)) {
+      throw new ValidationError('Invalid emojiId');
+    }
+    if (customId && isDmChannel(channelId)) {
+      throw new ValidationError('Custom emojis can only be used in server channels');
+    }
+
     const cleanEmoji = typeof emoji === 'string' ? emoji.trim() : '';
-    if (!cleanEmoji) {
+    if (!customId && !cleanEmoji) {
       throw new ValidationError('Emoji is required');
     }
 
@@ -769,7 +830,8 @@ export class ChatService {
     }
 
     const reactions = message.reactions ? [...message.reactions] : [];
-    const existing = reactions.find((r) => r.emoji === cleanEmoji);
+    const matches = (r: IReactionLike) => (customId ? r.emojiId === customId : !r.emojiId && r.emoji === cleanEmoji);
+    const existing = reactions.find(matches);
 
     if (existing) {
       const userIndex = existing.users.indexOf(userId);
@@ -777,36 +839,37 @@ export class ChatService {
       if (userIndex !== -1) {
         const nextUsers = existing.users.filter((id) => id !== userId);
         if (nextUsers.length === 0) {
-          message.reactions = reactions.filter((r) => r.emoji !== cleanEmoji);
+          message.reactions = reactions.filter((r) => !matches(r));
         } else {
-          message.reactions = reactions.map((r) =>
-            r.emoji === cleanEmoji
-              ? { emoji: r.emoji, count: nextUsers.length, users: nextUsers, emojiId: r.emojiId }
-              : r
-          );
+          message.reactions = reactions.map((r) => (matches(r) ? withUsers(r, nextUsers) : r));
         }
       } else {
         if (!canAddReactions) {
           throw new ForbiddenError('User does not have permission to add reactions in this channel');
         }
+        if (customId) {
+          await PermissionService.getChannelEmoji(channelId, customId);
+        }
         const nextUsers = [...existing.users, userId];
-        message.reactions = reactions.map((r) =>
-          r.emoji === cleanEmoji
-            ? { emoji: r.emoji, count: nextUsers.length, users: nextUsers, emojiId: r.emojiId }
-            : r
-        );
+        message.reactions = reactions.map((r) => (matches(r) ? withUsers(r, nextUsers) : r));
       }
     } else {
       if (!canAddReactions) {
         throw new ForbiddenError('User does not have permission to add reactions in this channel');
       }
+      const custom = customId ? await PermissionService.getChannelEmoji(channelId, customId) : undefined;
       message.reactions = [
         ...reactions,
-        {
-          emoji: cleanEmoji,
-          count: 1,
-          users: [userId],
-        },
+        custom
+          ? {
+              emoji: `:${custom.name}:`,
+              count: 1,
+              users: [userId],
+              emojiId: custom.id,
+              emojiImageUrl: custom.imageUrl,
+              emojiAnimated: custom.animated,
+            }
+          : { emoji: cleanEmoji, count: 1, users: [userId] },
       ];
     }
     message.markModified('reactions');

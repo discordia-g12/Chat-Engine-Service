@@ -1,4 +1,4 @@
-import { NotFoundError, UpstreamUnavailableError } from '../errors';
+import { ForbiddenError, NotFoundError, UpstreamUnavailableError } from '../errors';
 
 export interface ChannelAccessResult {
   /** Puede ver el canal: abrir el WebSocket y leer el historial. */
@@ -16,6 +16,16 @@ export interface ChannelAccessResult {
   canManageMessages: boolean;
   /** Tiene ADD_REACTIONS: puede agregar reacciones con emojis en el canal. */
   canAddReactions: boolean;
+  /** Nivel de boost del servidor del canal (0 a 3; lo decide Payments). Opcional: Core anterior no lo manda. */
+  boostLevel?: number;
+}
+
+/** Emoji personalizado activo del servidor de un canal, tal como lo guarda Chat junto a la reacción. */
+export interface ChannelEmoji {
+  id: string;
+  name: string;
+  imageUrl: string;
+  animated: boolean;
 }
 
 export interface VisibleChannels {
@@ -32,6 +42,7 @@ interface AccessResponseBody {
   mentionable_role_ids?: unknown;
   can_manage_messages?: boolean;
   can_add_reactions?: boolean;
+  boost_level?: number;
 }
 
 /** Una lista de strings, o vacía si no vino (Core anterior a #46) o no tiene esa forma. */
@@ -84,6 +95,7 @@ export class PermissionService {
           mentionableRoleIds: body?.can_mention_everyone === true ? stringList(body?.mentionable_role_ids) : [],
           canManageMessages: body?.can_manage_messages === true,
           canAddReactions: body?.can_add_reactions === true,
+          boostLevel: typeof body?.boost_level === 'number' ? body.boost_level : 0,
         };
       }
       case 403:
@@ -179,5 +191,102 @@ export class PermissionService {
       });
     }
     return userIds;
+  }
+
+  /**
+   * Pregunta a Server-Roles si el texto contiene palabras prohibidas del servidor del canal
+   * (`POST /internal/channels/{id}/check-message`). Lo que diga la lista se lee en cada mensaje, así que un
+   * cambio de la lista rige desde el mensaje siguiente.
+   *
+   * @returns null si el mensaje se puede publicar; si no, el motivo para mostrarle al autor
+   * @throws NotFoundError si el canal no existe (un DM no tiene servidor: no hay que consultarlo)
+   * @throws ForbiddenError si el servidor está suspendido
+   * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
+   */
+  static async checkMessageContent(channelId: string, content: string): Promise<string | null> {
+    if (!channelId) {
+      throw new Error('Channel ID is required to check message content');
+    }
+
+    const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
+    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/check-message`;
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+    } catch (cause) {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', { cause });
+    }
+
+    if (response.status === 404) {
+      throw new NotFoundError('Channel not found');
+    }
+    if (response.status === 403) {
+      throw new ForbiddenError('User does not have permission to send messages in this channel');
+    }
+
+    let body: { allowed?: unknown; reason?: unknown } | null = null;
+    if (response.status === 200) {
+      try {
+        body = (await response.json()) as { allowed?: unknown; reason?: unknown } | null;
+      } catch {
+        body = null;
+      }
+    }
+    if (typeof body?.allowed !== 'boolean') {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', {
+        cause: new Error(`Core service returned an unexpected check-message response (status ${response.status})`),
+      });
+    }
+    if (body.allowed) return null;
+    return typeof body.reason === 'string' && body.reason ? body.reason : 'Message contains banned words';
+  }
+
+
+  /**
+   * Emoji personalizado de una reacción (`GET /internal/channels/{id}/emojis/{emoji_id}`): tiene que estar activo
+   * y ser del servidor del canal. Uno eliminado o de otro servidor no se puede usar en reacciones nuevas.
+   *
+   * @throws NotFoundError si el canal o el emoji no existen, o el emoji no es de este servidor
+   * @throws ForbiddenError si el servidor está suspendido
+   * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
+   */
+  static async getChannelEmoji(channelId: string, emojiId: string): Promise<ChannelEmoji> {
+    const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
+    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/emojis/${encodeURIComponent(emojiId)}`;
+
+    let response: Response;
+    try {
+      response = await fetch(url);
+    } catch (cause) {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', { cause });
+    }
+
+    if (response.status === 404) {
+      throw new NotFoundError('Emoji not found');
+    }
+    if (response.status === 403) {
+      throw new ForbiddenError('Server is suspended');
+    }
+
+    type EmojiBody = { id?: unknown; name?: unknown; image_url?: unknown; animated?: unknown };
+    let body = null as EmojiBody | null;
+    if (response.status === 200) {
+      try {
+        body = (await response.json()) as EmojiBody | null;
+      } catch {
+        body = null;
+      }
+    }
+    if (typeof body?.id !== 'string' || typeof body.name !== 'string' || typeof body.image_url !== 'string') {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', {
+        cause: new Error(`Core service returned an unexpected emoji response (status ${response.status})`),
+      });
+    }
+    return { id: body.id, name: body.name, imageUrl: body.image_url, animated: body.animated === true };
   }
 }

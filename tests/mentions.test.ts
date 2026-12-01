@@ -62,6 +62,7 @@ describe('Mentions', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const parsed = new URL(url.toString());
       if (coreDown) throw new Error('fetch failed');
       const visible = parsed.pathname.match(/\/internal\/users\/([^/]+)\/visible-channels$/);

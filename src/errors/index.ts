@@ -87,7 +87,8 @@ export function toProblem(error: unknown, instance?: string): ProblemDetails {
       type: 'about:blank',
       title: 'Payload Too Large',
       status: 413,
-      detail: 'El archivo supera el tamaño máximo permitido de 10 MB.',
+      // Solo pasa por encima del máximo absoluto (25 MB): el límite de cada servidor se informa en el plugin
+      detail: 'El archivo supera el tamaño máximo permitido de 25 MB.',
       instance,
     };
   }

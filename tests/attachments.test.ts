@@ -6,7 +6,16 @@ import { FastifyInstance } from 'fastify';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import buildApp from '../src/app';
 import { connectDB, disconnectDB } from '../src/config/db';
-import { MAX_ATTACHMENT_SIZE } from '../src/services/StorageService';
+import { BOOSTED_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE } from '../src/services/StorageService';
+
+function multipartBody(boundary: string, size: number): Buffer {
+  const prefix = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="big.zip"\r\n` +
+      `Content-Type: application/zip\r\n\r\n`
+  );
+  return Buffer.concat([prefix, Buffer.alloc(size, 0x61), Buffer.from(`\r\n--${boundary}--\r\n`)]);
+}
 
 describe('Attachments Plugin & Storage Endpoints', () => {
   let app: FastifyInstance;
@@ -18,14 +27,17 @@ describe('Attachments Plugin & Storage Endpoints', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       if (urlStr.includes('banned-user') || urlStr.includes('no-access')) {
         return { status: 403 } as Response;
       }
       const canSend = !urlStr.includes('muted-user');
+      // Un canal de un servidor con nivel 2 de boost: adjuntos de hasta 25 MB
+      const boostLevel = urlStr.includes('boosted-channel') ? 2 : 0;
       return {
         status: 200,
-        json: async () => ({ server_id: 'srv-1', can_send: canSend, muted_until: null }),
+        json: async () => ({ server_id: 'srv-1', can_send: canSend, muted_until: null, boost_level: boostLevel }),
       } as Response;
     });
 
@@ -162,6 +174,35 @@ describe('Attachments Plugin & Storage Endpoints', () => {
         data.detail,
         'El archivo supera el tamaño máximo permitido de 10 MB.'
       );
+    });
+  });
+
+  describe('Límite de adjuntos por nivel de boost (ADR-001 de Payments §2.10)', () => {
+    const boundary = '----WebKitFormBoundaryBoost';
+    const upload = (channelId: string, size: number) =>
+      app.inject({
+        method: 'POST',
+        url: `/channels/${channelId}/attachments`,
+        headers: { 'x-user-id': 'user-1', 'content-type': `multipart/form-data; boundary=${boundary}` },
+        payload: multipartBody(boundary, size),
+      });
+
+    it('un servidor con nivel 2 acepta archivos de más de 10 MB', async () => {
+      const res = await upload('boosted-channel', 12 * 1024 * 1024);
+      assert.strictEqual(res.statusCode, 201, res.payload);
+      assert.strictEqual(JSON.parse(res.payload).size, 12 * 1024 * 1024);
+    });
+
+    it('un servidor con nivel 2 rechaza más de 25 MB', async () => {
+      const res = await upload('boosted-channel', BOOSTED_ATTACHMENT_SIZE + 100);
+      assert.strictEqual(res.statusCode, 413);
+      assert.strictEqual(JSON.parse(res.payload).detail, 'El archivo supera el tamaño máximo permitido de 25 MB.');
+    });
+
+    it('sin nivel, 12 MB sigue siendo demasiado', async () => {
+      const res = await upload('ch-1', 12 * 1024 * 1024);
+      assert.strictEqual(res.statusCode, 413);
+      assert.strictEqual(JSON.parse(res.payload).detail, 'El archivo supera el tamaño máximo permitido de 10 MB.');
     });
   });
 

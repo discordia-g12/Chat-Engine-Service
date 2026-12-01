@@ -17,6 +17,7 @@ describe('Edit Message (PATCH /channels/:channelId/messages/:messageId)', () => 
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       if (urlStr.includes('not-found-channel')) {
         return { status: 404 } as Response;

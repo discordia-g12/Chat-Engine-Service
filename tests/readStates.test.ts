@@ -23,6 +23,7 @@ describe('Read states (unread per channel)', () => {
   before(async () => {
     originalFetch = globalThis.fetch;
     mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      if (String(url).includes('/check-message')) return { status: 200, json: async () => ({ allowed: true, reason: null }) } as Response;
       const urlStr = url.toString();
       if (coreDown) throw new Error('fetch failed');
       if (urlStr.includes('/visible-channels')) {
