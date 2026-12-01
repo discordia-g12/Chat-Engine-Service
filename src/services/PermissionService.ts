@@ -20,6 +20,14 @@ export interface ChannelAccessResult {
   boostLevel?: number;
 }
 
+/** Emoji personalizado activo del servidor de un canal, tal como lo guarda Chat junto a la reacción. */
+export interface ChannelEmoji {
+  id: string;
+  name: string;
+  imageUrl: string;
+  animated: boolean;
+}
+
 export interface VisibleChannels {
   channelIds: string[];
   /** Roles del usuario en sus servidores (sin los por defecto), para contar menciones de rol. */
@@ -236,5 +244,49 @@ export class PermissionService {
     }
     if (body.allowed) return null;
     return typeof body.reason === 'string' && body.reason ? body.reason : 'Message contains banned words';
+  }
+
+
+  /**
+   * Emoji personalizado de una reacción (`GET /internal/channels/{id}/emojis/{emoji_id}`): tiene que estar activo
+   * y ser del servidor del canal. Uno eliminado o de otro servidor no se puede usar en reacciones nuevas.
+   *
+   * @throws NotFoundError si el canal o el emoji no existen, o el emoji no es de este servidor
+   * @throws ForbiddenError si el servidor está suspendido
+   * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
+   */
+  static async getChannelEmoji(channelId: string, emojiId: string): Promise<ChannelEmoji> {
+    const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
+    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/emojis/${encodeURIComponent(emojiId)}`;
+
+    let response: Response;
+    try {
+      response = await fetch(url);
+    } catch (cause) {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', { cause });
+    }
+
+    if (response.status === 404) {
+      throw new NotFoundError('Emoji not found');
+    }
+    if (response.status === 403) {
+      throw new ForbiddenError('Server is suspended');
+    }
+
+    type EmojiBody = { id?: unknown; name?: unknown; image_url?: unknown; animated?: unknown };
+    let body = null as EmojiBody | null;
+    if (response.status === 200) {
+      try {
+        body = (await response.json()) as EmojiBody | null;
+      } catch {
+        body = null;
+      }
+    }
+    if (typeof body?.id !== 'string' || typeof body.name !== 'string' || typeof body.image_url !== 'string') {
+      throw new UpstreamUnavailableError('Failed to communicate with permission service', {
+        cause: new Error(`Core service returned an unexpected emoji response (status ${response.status})`),
+      });
+    }
+    return { id: body.id, name: body.name, imageUrl: body.image_url, animated: body.animated === true };
   }
 }
