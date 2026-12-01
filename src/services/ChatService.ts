@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import { Message, IMessage, IReplyTo, IThreadOutbox, SystemEvent } from '../models/Message';
+import { Message, IMessage, IMessageEmoji, IReplyTo, IThreadOutbox, SystemEvent } from '../models/Message';
 import { ReadState } from '../models/ReadState';
 import { ChannelAccessResult, PermissionService } from './PermissionService';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../errors';
@@ -41,6 +41,14 @@ export interface MessageReactionPayload {
   animated?: boolean;
 }
 
+/** Emoji personalizado del texto (`<:nombre:id>`), con lo necesario para dibujarlo. */
+export interface MessageEmojiPayload {
+  id: string;
+  name: string;
+  imageUrl: string;
+  animated: boolean;
+}
+
 export interface MessagePayload {
   id: string;
   content: string;
@@ -49,6 +57,8 @@ export interface MessagePayload {
   createdAt: Date;
   mentions: MessageMentions;
   attachments?: MessageAttachmentPayload[];
+  /** Emojis personalizados que usa el texto. Si el emoji se elimina después, sigue acá. */
+  emojis?: MessageEmojiPayload[];
   reactions?: MessageReactionPayload[];
   edited?: boolean;
   editedAt?: Date | null;
@@ -268,6 +278,11 @@ export function toPayload(msg: IMessage): MessagePayload {
           })),
         }
       : {}),
+    ...(msg.emojis && msg.emojis.length > 0 && !isDeleted
+      ? {
+          emojis: msg.emojis.map((e) => ({ id: e.id, name: e.name, imageUrl: e.imageUrl, animated: e.animated === true })),
+        }
+      : {}),
     reactions: msg.reactions && msg.reactions.length > 0 && !isDeleted
       ? msg.reactions.map((r) => ({
           emoji: r.emoji,
@@ -409,15 +424,20 @@ export class ChatService {
    * Palabras prohibidas del servidor (las define un moderador en Server-Roles). Solo canales de servidor: un DM
    * no tiene servidor y Core respondería 404. Un mensaje sin texto (solo adjuntos) no se consulta.
    *
+   * También los emojis personalizados (`<:nombre:id>`): Core confirma que estén activos en este servidor y los
+   * devuelve para guardarlos con el mensaje. En un DM no hay servidor, así que ahí no se resuelven.
+   *
+   * @returns los emojis personalizados que usa el texto (vacío si no usa ninguno)
    * @throws ForbiddenError (code MESSAGE_BLOCKED) con el motivo para el autor si el texto no se puede publicar
    * @throws UpstreamUnavailableError si Core no responde: igual que con los permisos, no se publica
    */
-  private static async assertNoBannedWords(channelId: string, content: unknown): Promise<void> {
-    if (isDmChannel(channelId) || typeof content !== 'string' || content.trim().length === 0) return;
-    const reason = await PermissionService.checkMessageContent(channelId, content);
+  private static async assertNoBannedWords(channelId: string, content: unknown): Promise<IMessageEmoji[]> {
+    if (isDmChannel(channelId) || typeof content !== 'string' || content.trim().length === 0) return [];
+    const { reason, emojis } = await PermissionService.checkMessage(channelId, content);
     if (reason) {
       throw new ForbiddenError(reason, { code: 'MESSAGE_BLOCKED' });
     }
+    return emojis;
   }
 
   /**
@@ -473,7 +493,7 @@ export class ChatService {
     // Palabras prohibidas del servidor: el mensaje no se guarda y el autor recibe el motivo.
     // Va siempre, también con skipCheck: el WebSocket, el REST y los hilos lo mandan en true porque el permiso
     // ya se validó, pero eso no cubre el contenido. Los DMs se excluyen dentro (no tienen lista).
-    await ChatService.assertNoBannedWords(channelId, content);
+    const emojis = await ChatService.assertNoBannedWords(channelId, content);
 
     const replyTo = replyToId == null ? undefined : await resolveReplyTo(channelId, replyToId, thread?.parentId);
 
@@ -513,6 +533,7 @@ export class ChatService {
       ...(roleIds.length > 0 ? { mentionRoleIds: roleIds } : {}),
       ...(everyone ? { mentionEveryone: true } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(emojis.length > 0 ? { emojis } : {}),
       // La respuesta y su outbox en el mismo documento: se guardan juntos o no se guarda ninguno
       ...(thread ? { threadParentId: thread.parentId } : {}),
       ...(outbox ? { outbox } : {}),
@@ -624,7 +645,7 @@ export class ChatService {
     }
 
     // Editar no es una forma de esquivar la lista de palabras prohibidas
-    await ChatService.assertNoBannedWords(channelId, trimmed);
+    const emojis = await ChatService.assertNoBannedWords(channelId, trimmed);
 
     const parsed = parseMentions(trimmed);
     let roleIds: string[] = [];
@@ -644,6 +665,7 @@ export class ChatService {
     message.mentionUserIds = parsed.userIds.length > 0 ? parsed.userIds : undefined;
     message.mentionRoleIds = roleIds.length > 0 ? roleIds : undefined;
     message.mentionEveryone = everyone ? true : undefined;
+    message.emojis = emojis.length > 0 ? emojis : undefined;
 
     await message.save();
     await Message.updateMany(

@@ -28,6 +28,14 @@ export interface ChannelEmoji {
   animated: boolean;
 }
 
+/** Resultado de revisar el texto de un mensaje con Server-Roles. */
+export interface MessageCheck {
+  /** null si se puede publicar; si no, el motivo para mostrarle al autor. */
+  reason: string | null;
+  /** Emojis personalizados del servidor que usa el texto (`<:nombre:id>`), para guardarlos con el mensaje. */
+  emojis: ChannelEmoji[];
+}
+
 export interface VisibleChannels {
   channelIds: string[];
   /** Roles del usuario en sus servidores (sin los por defecto), para contar menciones de rol. */
@@ -48,6 +56,18 @@ interface AccessResponseBody {
 /** Una lista de strings, o vacía si no vino (Core anterior a #46) o no tiene esa forma. */
 function stringList(value: unknown): string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : [];
+}
+
+/** Los emojis de la respuesta de Core. Un Core anterior no manda `emojis`: se toma como lista vacía. */
+function parseChannelEmojis(value: unknown): ChannelEmoji[] {
+  if (!Array.isArray(value)) return [];
+  const emojis: ChannelEmoji[] = [];
+  for (const item of value as Array<Record<string, unknown>>) {
+    if (typeof item?.id === 'string' && typeof item.name === 'string' && typeof item.image_url === 'string') {
+      emojis.push({ id: item.id, name: item.name, imageUrl: item.image_url, animated: item.animated === true });
+    }
+  }
+  return emojis;
 }
 
 export class PermissionService {
@@ -194,16 +214,17 @@ export class PermissionService {
   }
 
   /**
-   * Pregunta a Server-Roles si el texto contiene palabras prohibidas del servidor del canal
-   * (`POST /internal/channels/{id}/check-message`). Lo que diga la lista se lee en cada mensaje, así que un
-   * cambio de la lista rige desde el mensaje siguiente.
+   * Pregunta a Server-Roles si el texto se puede publicar en el canal
+   * (`POST /internal/channels/{id}/check-message`): sin palabras prohibidas del servidor y con emojis personalizados
+   * (`<:nombre:id>`) que estén activos en este servidor. Lo que diga la lista se lee en cada mensaje, así que un
+   * cambio rige desde el mensaje siguiente.
    *
-   * @returns null si el mensaje se puede publicar; si no, el motivo para mostrarle al autor
+   * @returns `reason` null si se puede publicar (con los emojis que usa); si no, el motivo para el autor
    * @throws NotFoundError si el canal no existe (un DM no tiene servidor: no hay que consultarlo)
    * @throws ForbiddenError si el servidor está suspendido
    * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
    */
-  static async checkMessageContent(channelId: string, content: string): Promise<string | null> {
+  static async checkMessage(channelId: string, content: string): Promise<MessageCheck> {
     if (!channelId) {
       throw new Error('Channel ID is required to check message content');
     }
@@ -229,10 +250,11 @@ export class PermissionService {
       throw new ForbiddenError('User does not have permission to send messages in this channel');
     }
 
-    let body: { allowed?: unknown; reason?: unknown } | null = null;
+    type CheckBody = { allowed?: unknown; reason?: unknown; emojis?: unknown };
+    let body = null as CheckBody | null;
     if (response.status === 200) {
       try {
-        body = (await response.json()) as { allowed?: unknown; reason?: unknown } | null;
+        body = (await response.json()) as CheckBody | null;
       } catch {
         body = null;
       }
@@ -242,10 +264,19 @@ export class PermissionService {
         cause: new Error(`Core service returned an unexpected check-message response (status ${response.status})`),
       });
     }
-    if (body.allowed) return null;
-    return typeof body.reason === 'string' && body.reason ? body.reason : 'Message contains banned words';
+    if (!body.allowed) {
+      return {
+        reason: typeof body.reason === 'string' && body.reason ? body.reason : 'Message contains banned words',
+        emojis: [],
+      };
+    }
+    return { reason: null, emojis: parseChannelEmojis(body.emojis) };
   }
 
+  /** Igual que `checkMessage`, pero solo el motivo (null si se puede publicar). */
+  static async checkMessageContent(channelId: string, content: string): Promise<string | null> {
+    return (await PermissionService.checkMessage(channelId, content)).reason;
+  }
 
   /**
    * Emoji personalizado de una reacción (`GET /internal/channels/{id}/emojis/{emoji_id}`): tiene que estar activo

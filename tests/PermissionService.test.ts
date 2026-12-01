@@ -260,6 +260,46 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('checkMessage (custom emojis)', () => {
+    it('returns the emojis Core resolved for an allowed message', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        ok({
+          allowed: true,
+          reason: null,
+          emojis: [
+            { id: 'e1', name: 'pelota', image_url: 'https://cdn/p.webp', animated: false },
+            { id: 'e2', name: 'gol', image_url: 'https://cdn/g.webp', animated: true },
+          ],
+        })
+      );
+      assert.deepStrictEqual(await PermissionService.checkMessage('channel-1', '<:pelota:e1>'), {
+        reason: null,
+        emojis: [
+          { id: 'e1', name: 'pelota', imageUrl: 'https://cdn/p.webp', animated: false },
+          { id: 'e2', name: 'gol', imageUrl: 'https://cdn/g.webp', animated: true },
+        ],
+      });
+    });
+
+    it('takes a Core without `emojis` (or with malformed ones) as an empty list', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: true, reason: null }));
+      assert.deepStrictEqual((await PermissionService.checkMessage('channel-1', 'hola')).emojis, []);
+      mock.restoreAll();
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: true, emojis: [{ id: 1 }, null, 'x'] }));
+      assert.deepStrictEqual((await PermissionService.checkMessage('channel-1', 'hola')).emojis, []);
+    });
+
+    it('returns the reason and no emojis when the message is rejected', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        ok({ allowed: false, reason: 'usa un emoji que no está disponible', emojis: [{ id: 'e1', name: 'a', image_url: 'u' }] })
+      );
+      assert.deepStrictEqual(await PermissionService.checkMessage('channel-1', '<:a:e1>'), {
+        reason: 'usa un emoji que no está disponible',
+        emojis: [],
+      });
+    });
+  });
+
   describe('checkMessageContent', () => {
     it('posts the text to /check-message of the channel', async () => {
       let calledUrl = '';
