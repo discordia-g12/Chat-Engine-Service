@@ -12,7 +12,10 @@ export interface IReaction {
   emoji: string;
   count: number;
   users: string[];
+  /** Emoji personalizado: id y copia de lo que hace falta para dibujarlo, así sigue viéndose si el emoji se elimina. */
   emojiId?: string;
+  emojiImageUrl?: string;
+  emojiAnimated?: boolean;
 }
 
 /** Mensajes que escribe el sistema, no un usuario. `member_join`: alguien se unió al servidor (autor = quien llegó). */
@@ -103,6 +106,8 @@ const ReactionSchema = new Schema({
   count: { type: Number, required: true, default: 1 },
   users: { type: [String], default: [] },
   emojiId: { type: String, default: undefined },
+  emojiImageUrl: { type: String, default: undefined },
+  emojiAnimated: { type: Boolean, default: undefined },
 }, { _id: false });
 
 const ThreadSummarySchema = new Schema({

@@ -85,14 +85,15 @@ export default async function messagesPlugin(app: FastifyInstance) {
   app.put('/channels/:channelId/messages/:messageId/reactions', { preValidation: channelAccessGuard }, async (req) => {
     const { channelId, messageId } = req.params as MessageParams;
     const userId = req.userId;
-    const { emoji = '' } = (req.body || {}) as { emoji?: string };
+    const { emoji = '', emojiId } = (req.body || {}) as { emoji?: string; emojiId?: string };
 
     const reactionPayload = await ChatService.toggleReaction(
       userId,
       channelId,
       messageId,
       emoji,
-      req.canAddReactions ?? false
+      req.canAddReactions ?? false,
+      emojiId
     );
     await PubSubService.publish(channelId, reactionPayload);
 
