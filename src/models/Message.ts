@@ -8,6 +8,14 @@ export interface IAttachment {
   contentType: string;
 }
 
+/** Copia de un emoji personalizado usado en el texto: así el mensaje se sigue viendo igual si el emoji se elimina. */
+export interface IMessageEmoji {
+  id: string;
+  name: string;
+  imageUrl: string;
+  animated: boolean;
+}
+
 export interface IReaction {
   emoji: string;
   count: number;
@@ -71,6 +79,8 @@ export interface IMessage extends Document {
   mentionRoleIds?: string[];
   mentionEveryone?: boolean;
   attachments?: IAttachment[];
+  /** Emojis personalizados que usa el texto (`<:nombre:id>`). Solo se guardan si hay alguno. */
+  emojis?: IMessageEmoji[];
   edited?: boolean;
   editedAt?: Date | null;
   isDeleted?: boolean;
@@ -99,6 +109,13 @@ const AttachmentSchema = new Schema({
   url: { type: String, required: true },
   size: { type: Number, required: true },
   contentType: { type: String, required: true },
+}, { _id: false });
+
+const MessageEmojiSchema = new Schema({
+  id: { type: String, required: true },
+  name: { type: String, required: true },
+  imageUrl: { type: String, required: true },
+  animated: { type: Boolean, required: true, default: false },
 }, { _id: false });
 
 const ReactionSchema = new Schema({
@@ -186,6 +203,7 @@ const MessageSchema: Schema = new Schema({
   mentionRoleIds: { type: [String], default: undefined },
   mentionEveryone: { type: Boolean, default: undefined },
   attachments: { type: [AttachmentSchema], default: undefined },
+  emojis: { type: [MessageEmojiSchema], default: undefined },
   edited: { type: Boolean, default: false },
   editedAt: { type: Date, default: null },
   isDeleted: { type: Boolean, default: false },
