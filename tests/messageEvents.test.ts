@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach } from 'node:test';
+import { describe, it, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { connectDB, disconnectDB } from '../src/config/db';
@@ -6,6 +6,7 @@ import { Conversation } from '../src/models/Conversation';
 import { Message } from '../src/models/Message';
 import { ChatService } from '../src/services/ChatService';
 import { EventConsumer } from '../src/services/EventConsumer';
+import { PermissionService } from '../src/services/PermissionService';
 import { ThreadOutbox } from '../src/services/ThreadOutbox';
 import { toDmChannelId } from '../src/helpers/directMessages';
 
@@ -17,12 +18,15 @@ describe('chat.message.created de DMs y canales (ADR 0017: menciones, DMs y nive
   const later = () => new Date(Date.now() + 365 * 86_400_000);
 
   before(async () => {
+    // Estos tests mandan mensajes de canal con skipCheck: Core no corre acá, el contenido siempre pasa
+    mock.method(PermissionService, 'checkMessageContent', async () => null);
     mongoServer = await MongoMemoryServer.create();
     process.env.MONGO_URI = mongoServer.getUri();
     await connectDB();
   });
 
   after(async () => {
+    mock.restoreAll();
     EventConsumer.publishConfirmed = origPublish;
     await disconnectDB();
     await mongoServer.stop();

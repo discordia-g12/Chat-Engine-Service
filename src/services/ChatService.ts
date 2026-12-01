@@ -450,8 +450,9 @@ export class ChatService {
     }
 
     // Palabras prohibidas del servidor: el mensaje no se guarda y el autor recibe el motivo.
-    // Solo se omite en los llamados internos con skipCheck (hoy, los DMs, que no tienen lista).
-    if (!skipPermissionCheck) await ChatService.assertNoBannedWords(channelId, content);
+    // Va siempre, también con skipCheck: el WebSocket, el REST y los hilos lo mandan en true porque el permiso
+    // ya se validó, pero eso no cubre el contenido. Los DMs se excluyen dentro (no tienen lista).
+    await ChatService.assertNoBannedWords(channelId, content);
 
     const replyTo = replyToId == null ? undefined : await resolveReplyTo(channelId, replyToId, thread?.parentId);
 

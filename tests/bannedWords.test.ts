@@ -59,4 +59,12 @@ describe('banned words in ChatService.sendMessage', () => {
       { name: 'ForbiddenError' }
     );
   });
+
+  it('also checks when the caller passes skipCheck (the WebSocket, REST and thread paths do)', async () => {
+    mock.method(PermissionService, 'checkMessageContent', async () => 'bloqueado');
+    await assert.rejects(
+      ChatService.sendMessage('user-1', 'channel-1', 'mala', undefined, true, undefined, undefined, 'srv-1'),
+      (error: Error & { code?: string }) => error.name === 'ForbiddenError' && error.code === 'MESSAGE_BLOCKED'
+    );
+  });
 });
