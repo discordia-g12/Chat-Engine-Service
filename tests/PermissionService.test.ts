@@ -1,6 +1,10 @@
-import { describe, it, before, after, mock } from 'node:test';
+import { describe, it, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert';
 import { PermissionService } from '../src/services/PermissionService';
+import { EventConsumer } from '../src/services/EventConsumer';
+
+// El cache de `/access` (ADR-08) no debe pasar respuestas de un test a otro
+beforeEach(() => PermissionService.clearAccessCache());
 
 const ok = (body: unknown) => ({ status: 200, json: async () => body }) as Response;
 
@@ -260,6 +264,46 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('checkMessage (custom emojis)', () => {
+    it('returns the emojis Core resolved for an allowed message', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        ok({
+          allowed: true,
+          reason: null,
+          emojis: [
+            { id: 'e1', name: 'pelota', image_url: 'https://cdn/p.webp', animated: false },
+            { id: 'e2', name: 'gol', image_url: 'https://cdn/g.webp', animated: true },
+          ],
+        })
+      );
+      assert.deepStrictEqual(await PermissionService.checkMessage('channel-1', '<:pelota:e1>'), {
+        reason: null,
+        emojis: [
+          { id: 'e1', name: 'pelota', imageUrl: 'https://cdn/p.webp', animated: false },
+          { id: 'e2', name: 'gol', imageUrl: 'https://cdn/g.webp', animated: true },
+        ],
+      });
+    });
+
+    it('takes a Core without `emojis` (or with malformed ones) as an empty list', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: true, reason: null }));
+      assert.deepStrictEqual((await PermissionService.checkMessage('channel-1', 'hola')).emojis, []);
+      mock.restoreAll();
+      mock.method(globalThis, 'fetch', async () => ok({ allowed: true, emojis: [{ id: 1 }, null, 'x'] }));
+      assert.deepStrictEqual((await PermissionService.checkMessage('channel-1', 'hola')).emojis, []);
+    });
+
+    it('returns the reason and no emojis when the message is rejected', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        ok({ allowed: false, reason: 'usa un emoji que no está disponible', emojis: [{ id: 'e1', name: 'a', image_url: 'u' }] })
+      );
+      assert.deepStrictEqual(await PermissionService.checkMessage('channel-1', '<:a:e1>'), {
+        reason: 'usa un emoji que no está disponible',
+        emojis: [],
+      });
+    });
+  });
+
   describe('checkMessageContent', () => {
     it('posts the text to /check-message of the channel', async () => {
       let calledUrl = '';
@@ -322,5 +366,89 @@ describe('PermissionService', () => {
     it('requires a channel id', async () => {
       await assert.rejects(PermissionService.checkMessageContent('', 'hola'), /Channel ID is required/);
     });
+  });
+});
+
+describe('PermissionService access cache (ADR-08)', () => {
+  let originalFetch: typeof globalThis.fetch;
+  let calls = 0;
+
+  before(() => {
+    originalFetch = globalThis.fetch;
+  });
+
+  after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const answer = (respond: () => Promise<Response>) => {
+    calls = 0;
+    mock.method(globalThis, 'fetch', async () => {
+      calls++;
+      return respond();
+    });
+  };
+
+  it('reuses the answer for the same user and channel, not for another one', async () => {
+    answer(async () => ok({ server_id: 'srv-1', can_send: true }));
+
+    await PermissionService.getChannelAccess('u1', 'c1');
+    const again = await PermissionService.getChannelAccess('u1', 'c1');
+    await PermissionService.getChannelAccess('u2', 'c1');
+
+    assert.strictEqual(again.canSend, true);
+    assert.strictEqual(calls, 2);
+  });
+
+  it('shares one request between simultaneous calls', async () => {
+    answer(async () => ok({ server_id: 'srv-1', can_send: true }));
+
+    await Promise.all(Array.from({ length: 50 }, () => PermissionService.getChannelAccess('u1', 'c1')));
+    assert.strictEqual(calls, 1);
+  });
+
+  it('caches a 403 (no access) too', async () => {
+    answer(async () => ({ status: 403, json: async () => ({}) }) as Response);
+
+    await PermissionService.getChannelAccess('u1', 'c1');
+    const again = await PermissionService.getChannelAccess('u1', 'c1');
+    assert.strictEqual(again.allowed, false);
+    assert.strictEqual(calls, 1);
+  });
+
+  it('does not cache errors: the next call asks again', async () => {
+    answer(async () => ({ status: 500, json: async () => ({}) }) as Response);
+
+    await assert.rejects(PermissionService.getChannelAccess('u1', 'c1'));
+    await assert.rejects(PermissionService.getChannelAccess('u1', 'c1'));
+    assert.strictEqual(calls, 2);
+  });
+
+  it('asks again once the mute is over', async () => {
+    const mutedUntil = new Date(Date.now() + 20).toISOString();
+    answer(async () => ok({ server_id: 'srv-1', can_send: false, muted_until: mutedUntil }));
+
+    await PermissionService.getChannelAccess('u1', 'c1');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await PermissionService.getChannelAccess('u1', 'c1');
+    assert.strictEqual(calls, 2);
+  });
+
+  it('a permission event from RabbitMQ empties it', async () => {
+    answer(async () => ok({ server_id: 'srv-1', can_send: true }));
+
+    await PermissionService.getChannelAccess('u1', 'c1');
+    await EventConsumer.handleEvent('member.banned', { user_id: 'u1', server_id: 'srv-1' });
+    await PermissionService.getChannelAccess('u1', 'c1');
+    assert.strictEqual(calls, 2);
+  });
+
+  it('asks again after clearAccessCache (a permission event arrived)', async () => {
+    answer(async () => ok({ server_id: 'srv-1', can_send: true }));
+
+    await PermissionService.getChannelAccess('u1', 'c1');
+    PermissionService.clearAccessCache();
+    await PermissionService.getChannelAccess('u1', 'c1');
+    assert.strictEqual(calls, 2);
   });
 });

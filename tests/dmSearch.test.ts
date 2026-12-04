@@ -8,6 +8,7 @@ import { Message } from '../src/models/Message';
 import { Conversation } from '../src/models/Conversation';
 import { RelationsService } from '../src/services/RelationsService';
 import { toDmChannelId } from '../src/helpers/directMessages';
+import { PermissionService } from '../src/services/PermissionService';
 
 /** Búsqueda dentro de un DM o de un canal (GET /channels/:channelId/messages/search, ADR-04). */
 
@@ -165,6 +166,7 @@ describe('Message search in a DM or channel (GET /channels/:channelId/messages/s
     assert.deepStrictEqual(contents(res), ['deploy en general']);
 
     coreCanView = false;
+    PermissionService.clearAccessCache(); // el evento de permisos que lo acompañaría (ADR-08)
     const forbidden = await search('general', { q: 'deploy' });
     assert.strictEqual(forbidden.statusCode, 403);
   });

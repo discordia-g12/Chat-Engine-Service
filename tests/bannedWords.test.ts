@@ -28,9 +28,9 @@ describe('banned words in ChatService.sendMessage', () => {
   });
 
   it('does not publish a message with banned words and tells the author why', async () => {
-    mock.method(PermissionService, 'checkMessageContent', async (channelId: string, content: string) => {
+    mock.method(PermissionService, 'checkMessage', async (channelId: string, content: string) => {
       checkCalls.push([channelId, content]);
-      return 'Tu mensaje no se envió porque contiene palabras prohibidas en este servidor.';
+      return { reason: 'Tu mensaje no se envió porque contiene palabras prohibidas en este servidor.', emojis: [] };
     });
 
     await assert.rejects(ChatService.sendMessage('user-1', 'channel-1', 'qué mala onda'), (error: Error & { code?: string; statusCode?: number }) => {
@@ -44,7 +44,7 @@ describe('banned words in ChatService.sendMessage', () => {
   });
 
   it('does not publish if Core cannot check the message (same as with permissions)', async () => {
-    mock.method(PermissionService, 'checkMessageContent', async () => {
+    mock.method(PermissionService, 'checkMessage', async () => {
       const { UpstreamUnavailableError } = await import('../src/errors');
       throw new UpstreamUnavailableError('Failed to communicate with permission service');
     });
@@ -53,7 +53,7 @@ describe('banned words in ChatService.sendMessage', () => {
   });
 
   it('checks replies too, because they go through sendMessage', async () => {
-    mock.method(PermissionService, 'checkMessageContent', async () => 'bloqueado');
+    mock.method(PermissionService, 'checkMessage', async () => ({ reason: 'bloqueado', emojis: [] }));
     await assert.rejects(
       ChatService.sendMessage('user-1', 'channel-1', 'mala', undefined, false, undefined, undefined, 'srv-1'),
       { name: 'ForbiddenError' }
@@ -61,7 +61,7 @@ describe('banned words in ChatService.sendMessage', () => {
   });
 
   it('also checks when the caller passes skipCheck (the WebSocket, REST and thread paths do)', async () => {
-    mock.method(PermissionService, 'checkMessageContent', async () => 'bloqueado');
+    mock.method(PermissionService, 'checkMessage', async () => ({ reason: 'bloqueado', emojis: [] }));
     await assert.rejects(
       ChatService.sendMessage('user-1', 'channel-1', 'mala', undefined, true, undefined, undefined, 'srv-1'),
       (error: Error & { code?: string }) => error.name === 'ForbiddenError' && error.code === 'MESSAGE_BLOCKED'

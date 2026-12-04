@@ -10,6 +10,10 @@ import { ReadState } from '../src/models/ReadState';
 import { ChatService } from '../src/services/ChatService';
 import { UNREAD_COUNT_CAP } from '../src/services/ReadStateService';
 import { MAX_MENTIONS, parseMentions } from '../src/helpers/mentions';
+import { PermissionService } from '../src/services/PermissionService';
+
+// El cache de `/access` (ADR-08) no debe pasar respuestas de un test a otro
+beforeEach(() => PermissionService.clearAccessCache());
 
 describe('parseMentions', () => {
   it('finds users, roles and @everyone, without repeating', () => {

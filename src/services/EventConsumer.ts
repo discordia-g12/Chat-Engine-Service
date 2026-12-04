@@ -203,6 +203,8 @@ export class EventConsumer {
     if (!payload) {
       return;
     }
+    // Todos los eventos que llegan cambian quién ve o escribe en qué canal: el cache de `/access` queda viejo
+    PermissionService.clearAccessCache();
 
     const userId = payload.user_id;
     const serverId = payload.server_id;

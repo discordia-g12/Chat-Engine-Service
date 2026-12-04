@@ -19,7 +19,7 @@ describe('chat.message.created de DMs y canales (ADR 0017: menciones, DMs y nive
 
   before(async () => {
     // Estos tests mandan mensajes de canal con skipCheck: Core no corre acá, el contenido siempre pasa
-    mock.method(PermissionService, 'checkMessageContent', async () => null);
+    mock.method(PermissionService, 'checkMessage', async () => ({ reason: null, emojis: [] }));
     mongoServer = await MongoMemoryServer.create();
     process.env.MONGO_URI = mongoServer.getUri();
     await connectDB();
