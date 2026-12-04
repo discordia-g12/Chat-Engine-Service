@@ -70,7 +70,48 @@ function parseChannelEmojis(value: unknown): ChannelEmoji[] {
   return emojis;
 }
 
+// Cache de `/access` (ADR-08): Server-Roles era el cuello de botella en las pruebas de carga y el guard lo consulta
+// en cada historial, POST y WebSocket que se abre. Se guarda la promesa, así los pedidos simultáneos del mismo
+// usuario y canal comparten una sola consulta. Lo vacía cualquier evento de permisos (EventConsumer).
+const ACCESS_CACHE_TTL_MS = Number(process.env.PERMISSION_CACHE_TTL_MS ?? 30_000);
+const ACCESS_CACHE_MAX_ENTRIES = 10_000;
+const accessCache = new Map<string, { expiresAt: number; result: Promise<ChannelAccessResult> }>();
+
 export class PermissionService {
+  /** Vacía el cache de `/access`: cambió algún permiso, membresía, mute o canal. */
+  static clearAccessCache(): void {
+    accessCache.clear();
+  }
+
+  /**
+   * Lo que puede hacer el usuario en el canal (`fetchChannelAccess`), cacheado hasta
+   * `PERMISSION_CACHE_TTL_MS` (30 s; 0 lo apaga) o hasta que vence su mute, lo que pase primero. Los errores
+   * (canal inexistente, Server-Roles caído) no se guardan.
+   */
+  static getChannelAccess(userId: string, channelId: string): Promise<ChannelAccessResult> {
+    if (ACCESS_CACHE_TTL_MS <= 0) return PermissionService.fetchChannelAccess(userId, channelId);
+
+    const key = `${userId}\u0000${channelId}`;
+    const now = Date.now();
+    const cached = accessCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.result;
+
+    // shortcut: se vacía entero al llenarse en vez de sacar los más viejos; alcanza para una instancia
+    if (accessCache.size >= ACCESS_CACHE_MAX_ENTRIES) accessCache.clear();
+    const entry = { expiresAt: now + ACCESS_CACHE_TTL_MS, result: PermissionService.fetchChannelAccess(userId, channelId) };
+    accessCache.set(key, entry);
+    entry.result.then(
+      (access) => {
+        // Al vencer el mute tiene que volver a preguntar (lo hace el timer de EventConsumer)
+        if (access.mutedUntil) entry.expiresAt = Math.min(entry.expiresAt, access.mutedUntil.getTime());
+      },
+      () => {
+        if (accessCache.get(key) === entry) accessCache.delete(key);
+      }
+    );
+    return entry.result;
+  }
+
   /**
    * Pregunta a Server-Roles qué puede hacer el usuario en el canal
    * (`GET /internal/channels/{id}/access`).
@@ -82,7 +123,7 @@ export class PermissionService {
    * @throws NotFoundError si el canal no existe
    * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
    */
-  static async getChannelAccess(userId: string, channelId: string): Promise<ChannelAccessResult> {
+  static async fetchChannelAccess(userId: string, channelId: string): Promise<ChannelAccessResult> {
     if (!userId || !channelId) {
       throw new Error('User ID and Channel ID are required to check permissions');
     }

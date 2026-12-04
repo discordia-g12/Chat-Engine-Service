@@ -82,6 +82,7 @@ Para levantarlo junto con el Gateway y los demás servicios, usar el compose del
 | `MONGO_URI` | `mongodb://localhost:27017/discordia_chat` | Historial de mensajes. En producción, MongoDB Atlas |
 | `REDIS_URL` | `redis://localhost:6379` | Redis para pub/sub de mensajería multi-instancia y verificación en `/readyz` |
 | `CORE_SERVICE_URL` | `http://localhost:8000` | Server-Roles-Core, para `/internal/channels/{id}/access`, `/internal/channels/{id}/check-message` (palabras prohibidas del servidor y emojis personalizados `<:nombre:id>` que no estén activos en él: el mensaje no se publica y el autor recibe el motivo; con emojis válidos Core los devuelve y el mensaje guarda una copia en `emojis`, así se siguen viendo si el emoji se elimina; vale también al editar y no aplica a DMs), `/internal/users/{id}/visible-channels` y `/internal/servers/{id}/member-ids`. En local, `http://localhost:8080` |
+| `PERMISSION_CACHE_TTL_MS` | `30000` | Cuánto se reutiliza la respuesta de `/access` por usuario y canal (0 lo apaga). Cualquier evento de permisos la descarta antes. Ver ADR-08 |
 | `AUTH_SERVICE_URL` | `http://localhost:8000` | Auth-User-Service, para `/internal/users/{id}/canonical` y `/internal/relations`. Timeout de 2 s; si no responde, los DMs dan `503` |
 | `RABBITMQ_URL` | `amqp://admin:admin@rabbitmq:5672/` | Broker de los eventos de Server-Roles |
 | `RABBITMQ_EXCHANGE` | `server.events` | Exchange del que consume |
