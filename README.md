@@ -2,7 +2,7 @@
 
 Mensajería en tiempo real de Discordia: canales de texto, hilos, mensajes directos, no leídos, búsqueda,
 adjuntos y presencia. Cómo encaja con el resto:
-[arquitectura del sistema](https://github.com/discordia-g12/org-docs/blob/main/docs/architecture/system_architecture.md).
+[arquitectura del sistema](https://github.com/discordia-g12/discordia-orchestrator/blob/develop/docs/ARQUITECTURA.md).
 
 No decide permisos: los pregunta a Server-Roles-Core y, en los mensajes directos, pregunta a Auth-User quién es
 el usuario y qué relación tiene con el otro.

@@ -10,7 +10,7 @@ quienes participan, en canales y DMs. Restricciones:
 - El historial, la reconexión y los no leídos son por canal: una respuesta suelta aparecería en los tres.
 - Los clientes viejos agregan al canal cualquier payload con `id` y `content`.
 - Las preferencias de notificación son de Notification
-  ([ADR 0017](https://github.com/discordia-g12/org-docs/blob/main/docs/architecture/decisions/0017-notificaciones-in-app.md)).
+  ([ADR 0017](https://github.com/discordia-g12/discordia-orchestrator/blob/develop/docs/adr/0017-notificaciones-in-app.md)).
 - Atlas M0: evitar transacciones caras y colecciones de más.
 
 ## Decisión
