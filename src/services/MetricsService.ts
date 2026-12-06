@@ -1,3 +1,4 @@
+import { isDmChannel } from '../helpers/directMessages';
 import { Message } from '../models/Message';
 
 export interface MessageMetrics {
@@ -11,6 +12,19 @@ export interface DailyChannelMetrics extends MessageMetrics {
 
 export interface ChannelMetrics extends MessageMetrics {
   daily: DailyChannelMetrics[];
+}
+
+export interface UserMessageMetrics {
+  /** Mensajes en el rango, en canales de servidor y en DMs. */
+  messages: number;
+  /** De esos, los que hoy están borrados (por el autor o por un moderador). */
+  deletedMessages: number;
+  /** Canales de servidor distintos donde escribió en el rango. */
+  channels: number;
+  /** Conversaciones directas distintas donde escribió en el rango. */
+  directMessages: number;
+  /** Su último mensaje, de cualquier fecha (ISO en UTC), o null si nunca escribió. */
+  lastMessageAt: string | null;
 }
 
 /** Los mensajes del sistema ("se unió …") no cuentan: no los mandó nadie. */
@@ -85,6 +99,43 @@ export const MetricsService = {
       messages: totals?.messages ?? 0,
       activeUsers: totals?.activeUsers ?? 0,
       daily: facetResult?.daily ?? [],
+    };
+  },
+
+  /**
+   * Actividad de un usuario para su expediente en el backoffice: cuánto escribió en `[from, to)`, en cuántos
+   * canales y DMs, y cuándo escribió por última vez. No devuelve el contenido de los mensajes.
+   * Usa el índice `{ authorId: 1, createdAt: -1 }`.
+   */
+  async userMessageMetrics(userId: string, from: Date, to: Date): Promise<UserMessageMetrics> {
+    const [inRange] = await Message.aggregate<{
+      messages: number;
+      deletedMessages: number;
+      channelIds: string[];
+    }>([
+      { $match: { authorId: userId, createdAt: { $gte: from, $lt: to }, ...SENT_BY_USERS } },
+      {
+        $group: {
+          _id: null,
+          messages: { $sum: 1 },
+          deletedMessages: { $sum: { $cond: [{ $eq: ['$isDeleted', true] }, 1, 0] } },
+          channelIds: { $addToSet: '$channelId' },
+        },
+      },
+    ]);
+    const last = await Message.findOne({ authorId: userId, ...SENT_BY_USERS })
+      .sort({ createdAt: -1 })
+      .select({ createdAt: 1 })
+      .lean<{ createdAt: Date }>();
+
+    const channelIds = inRange?.channelIds ?? [];
+    const directMessages = channelIds.filter(isDmChannel).length;
+    return {
+      messages: inRange?.messages ?? 0,
+      deletedMessages: inRange?.deletedMessages ?? 0,
+      channels: channelIds.length - directMessages,
+      directMessages,
+      lastMessageAt: last ? last.createdAt.toISOString() : null,
     };
   },
 };

@@ -43,6 +43,20 @@ export default async function internalMetricsPlugin(app: FastifyInstance) {
     return { from: from.toISOString(), to: to.toISOString(), messages, activeUsers };
   });
 
+  // Expediente de un usuario en el backoffice: su actividad en [from, to) y su último mensaje
+  app.get('/internal/metrics/users/:userId', async (req) => {
+    const { userId } = req.params as { userId: string };
+    const { from: rawFrom, to: rawTo } = (req.query ?? {}) as Record<string, unknown>;
+    const from = parseIsoDate('from', rawFrom);
+    const to = parseIsoDate('to', rawTo);
+    if (from.getTime() >= to.getTime()) {
+      throw new ValidationError("'from' tiene que ser anterior a 'to'.");
+    }
+
+    const metrics = await MetricsService.userMessageMetrics(userId, from, to);
+    return { userId, from: from.toISOString(), to: to.toISOString(), ...metrics };
+  });
+
   app.post('/internal/metrics/messages', async (req) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const from = parseIsoDate('from', body.from);

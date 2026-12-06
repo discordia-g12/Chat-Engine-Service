@@ -11,6 +11,7 @@ import attachmentsPlugin from './plugins/attachments';
 import conversationsPlugin from './plugins/conversations';
 import internalMetricsPlugin from './plugins/internalMetrics';
 import internalCallsPlugin from './plugins/internalCalls';
+import internalMessagesPlugin from './plugins/internalMessages';
 import { registerErrorHandler } from './plugins/errorHandler';
 import { getRedis } from './config/redis';
 import { checkMongo, checkRedis, RedisPinger } from './config/readiness';
@@ -42,6 +43,7 @@ function buildApp(opts: BuildAppOptions = {}): FastifyInstance {
   app.register(conversationsPlugin);
   app.register(internalMetricsPlugin);
   app.register(internalCallsPlugin);
+  app.register(internalMessagesPlugin);
 
   app.get('/livez', async () => {
     return { status: 'ok', timestamp: new Date().toISOString() };
