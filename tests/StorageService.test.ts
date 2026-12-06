@@ -7,6 +7,7 @@ import {
   MAX_ATTACHMENT_SIZE,
   BOOSTED_ATTACHMENT_SIZE,
   attachmentLimitFor,
+  PREMIUM_ATTACHMENT_SIZE,
 } from '../src/services/StorageService';
 import { PayloadTooLargeError, ValidationError } from '../src/errors';
 import { fileSystem as fs } from '../src/helpers/fs';
@@ -31,6 +32,13 @@ describe('StorageService', () => {
         [MAX_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE, BOOSTED_ATTACHMENT_SIZE, BOOSTED_ATTACHMENT_SIZE]
       );
       assert.strictEqual(attachmentLimitFor(), MAX_ATTACHMENT_SIZE);
+    });
+
+    it('con Premium, 50 MB en cualquier servidor (el mayor de los dos)', () => {
+      assert.deepStrictEqual(
+        [0, 2, 3].map((level) => attachmentLimitFor(level, true)),
+        [PREMIUM_ATTACHMENT_SIZE, PREMIUM_ATTACHMENT_SIZE, PREMIUM_ATTACHMENT_SIZE]
+      );
     });
 
     it('validate respeta el límite que se le pasa', () => {

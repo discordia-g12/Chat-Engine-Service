@@ -7,11 +7,12 @@ import { StorageService, MAX_UPLOAD_SIZE, attachmentLimitFor, tooLargeMessage } 
 import { fileSystem as fs } from '../helpers/fs';
 import { ConversationService } from '../services/ConversationService';
 import { isDmChannel } from '../helpers/directMessages';
+import { PermissionService } from '../services/PermissionService';
 
 export default async function attachmentsPlugin(app: FastifyInstance) {
   await app.register(multipart, {
     limits: {
-      // El máximo posible (servidores con nivel 2 de boost); el de cada pedido se aplica abajo
+      // El máximo posible (autor con Premium); el de cada pedido se aplica abajo
       fileSize: MAX_UPLOAD_SIZE,
       files: 1,
     },
@@ -57,10 +58,22 @@ export default async function attachmentsPlugin(app: FastifyInstance) {
         throw new ValidationError('No file was uploaded');
       }
 
-      // 10 MB, o 25 MB si el servidor tiene nivel 2 de boost (lo informa Server-Roles en el acceso al canal).
-      // Los DMs no tienen servidor: 10 MB. TODO Premium: con Premium personal, el mayor de los dos (50 MB)
-      const limit = attachmentLimitFor(req.channelAccess?.boostLevel ?? 0);
-      const buffer = await fileData.toBuffer();
+      // 10 MB, 25 MB si el servidor tiene nivel 2 de boost, o 50 MB si el autor tiene Premium (el mayor). En un
+      // canal de servidor los dos datos vienen en el acceso al canal; un DM no tiene servidor y Premium se consulta
+      const premium = isDmChannel(channelId)
+        ? await PermissionService.isPremium(req.userId)
+        : req.channelAccess?.premium === true;
+      const limit = attachmentLimitFor(req.channelAccess?.boostLevel ?? 0, premium);
+      let buffer: Buffer;
+      try {
+        buffer = await fileData.toBuffer();
+      } catch (error) {
+        // Pasó el máximo absoluto del parser (MAX_UPLOAD_SIZE): se informa el límite de este usuario y canal
+        if ((error as { code?: unknown })?.code === 'FST_REQ_FILE_TOO_LARGE') {
+          throw new PayloadTooLargeError(tooLargeMessage(limit));
+        }
+        throw error;
+      }
       if (fileData.file.truncated || buffer.length > limit) {
         throw new PayloadTooLargeError(tooLargeMessage(limit));
       }

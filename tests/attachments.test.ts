@@ -6,7 +6,7 @@ import { FastifyInstance } from 'fastify';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import buildApp from '../src/app';
 import { connectDB, disconnectDB } from '../src/config/db';
-import { BOOSTED_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE } from '../src/services/StorageService';
+import { BOOSTED_ATTACHMENT_SIZE, MAX_ATTACHMENT_SIZE, PREMIUM_ATTACHMENT_SIZE } from '../src/services/StorageService';
 
 function multipartBody(boundary: string, size: number): Buffer {
   const prefix = Buffer.from(
@@ -53,9 +53,17 @@ describe('Attachments Plugin & Storage Endpoints', () => {
       const canSend = !urlStr.includes('muted-user');
       // Un canal de un servidor con nivel 2 de boost: adjuntos de hasta 25 MB
       const boostLevel = urlStr.includes('boosted-channel') ? 2 : 0;
+      // Un usuario con Premium: adjuntos de hasta 50 MB
+      const premium = urlStr.includes('premium-user');
       return {
         status: 200,
-        json: async () => ({ server_id: 'srv-1', can_send: canSend, muted_until: null, boost_level: boostLevel }),
+        json: async () => ({
+          server_id: 'srv-1',
+          can_send: canSend,
+          muted_until: null,
+          boost_level: boostLevel,
+          premium,
+        }),
       } as Response;
     });
 
@@ -209,15 +217,26 @@ describe('Attachments Plugin & Storage Endpoints', () => {
     });
   });
 
-  describe('Límite de adjuntos por nivel de boost (ADR-001 de Payments §2.10)', () => {
+  describe('Límite de adjuntos por nivel de boost y Premium (ADR-008 y ADR-011 de Payments)', () => {
     const boundary = '----WebKitFormBoundaryBoost';
-    const upload = (channelId: string, size: number) =>
+    const upload = (channelId: string, size: number, userId = 'user-1') =>
       app.inject({
         method: 'POST',
         url: `/channels/${channelId}/attachments`,
-        headers: { 'x-user-id': 'user-1', 'content-type': `multipart/form-data; boundary=${boundary}` },
+        headers: { 'x-user-id': userId, 'content-type': `multipart/form-data; boundary=${boundary}` },
         payload: multipartBody(boundary, size),
       });
+
+    it('con Premium acepta más de 25 MB aunque el servidor no tenga nivel', async () => {
+      const res = await upload('ch-1', 30 * 1024 * 1024, 'premium-user');
+      assert.strictEqual(res.statusCode, 201, res.payload);
+    });
+
+    it('con Premium rechaza más de 50 MB', async () => {
+      const res = await upload('boosted-channel', PREMIUM_ATTACHMENT_SIZE + 100, 'premium-user');
+      assert.strictEqual(res.statusCode, 413);
+      assert.strictEqual(JSON.parse(res.payload).detail, 'El archivo supera el tamaño máximo permitido de 50 MB.');
+    });
 
     it('un servidor con nivel 2 acepta archivos de más de 10 MB', async () => {
       const res = await upload('boosted-channel', 12 * 1024 * 1024);
@@ -229,6 +248,12 @@ describe('Attachments Plugin & Storage Endpoints', () => {
       const res = await upload('boosted-channel', BOOSTED_ATTACHMENT_SIZE + 100);
       assert.strictEqual(res.statusCode, 413);
       assert.strictEqual(JSON.parse(res.payload).detail, 'El archivo supera el tamaño máximo permitido de 25 MB.');
+    });
+
+    it('sin Premium, pasar el máximo del parser informa el límite propio (10 MB), no el de Premium', async () => {
+      const res = await upload('ch-1', PREMIUM_ATTACHMENT_SIZE + 100);
+      assert.strictEqual(res.statusCode, 413);
+      assert.strictEqual(JSON.parse(res.payload).detail, 'El archivo supera el tamaño máximo permitido de 10 MB.');
     });
 
     it('sin nivel, 12 MB sigue siendo demasiado', async () => {

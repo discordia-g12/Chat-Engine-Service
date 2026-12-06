@@ -25,14 +25,16 @@ describe('Reactions with custom emojis (PUT /channels/:channelId/messages/:messa
       const urlStr = url.toString();
       if (urlStr.includes('/emojis/')) {
         emojiLookups.push(urlStr);
-        if (urlStr.endsWith(EMOJI_ID)) {
+        // Chat manda el usuario que reacciona (?user_id=): el emoji es lo de antes del query
+        const emojiUrl = urlStr.split('?')[0];
+        if (emojiUrl.endsWith(EMOJI_ID)) {
           return {
             status: 200,
             json: async () => ({ id: EMOJI_ID, name: 'pelota', image_url: 'https://cdn/pelota.webp', animated: true }),
           } as Response;
         }
-        if (urlStr.endsWith(SUSPENDED_ID)) return { status: 403 } as Response;
-        if (urlStr.endsWith(BROKEN_ID)) return { status: 500 } as Response;
+        if (emojiUrl.endsWith(SUSPENDED_ID)) return { status: 403 } as Response;
+        if (emojiUrl.endsWith(BROKEN_ID)) return { status: 500 } as Response;
         return { status: 404 } as Response;
       }
       if (urlStr.includes('/internal/users/')) {

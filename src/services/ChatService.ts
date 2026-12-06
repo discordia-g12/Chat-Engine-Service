@@ -424,16 +424,21 @@ export class ChatService {
    * Palabras prohibidas del servidor (las define un moderador en Server-Roles). Solo canales de servidor: un DM
    * no tiene servidor y Core respondería 404. Un mensaje sin texto (solo adjuntos) no se consulta.
    *
-   * También los emojis personalizados (`<:nombre:id>`): Core confirma que estén activos en este servidor y los
-   * devuelve para guardarlos con el mensaje. En un DM no hay servidor, así que ahí no se resuelven.
+   * También los emojis personalizados (`<:nombre:id>`): Core confirma que el autor los pueda usar (los de este
+   * servidor y, con Premium, los animados y los de sus otros servidores) y los devuelve para guardarlos con el
+   * mensaje. En un DM no hay servidor, así que ahí no se resuelven.
    *
    * @returns los emojis personalizados que usa el texto (vacío si no usa ninguno)
    * @throws ForbiddenError (code MESSAGE_BLOCKED) con el motivo para el autor si el texto no se puede publicar
    * @throws UpstreamUnavailableError si Core no responde: igual que con los permisos, no se publica
    */
-  private static async assertNoBannedWords(channelId: string, content: unknown): Promise<IMessageEmoji[]> {
+  private static async assertNoBannedWords(
+    channelId: string,
+    content: unknown,
+    authorId: string
+  ): Promise<IMessageEmoji[]> {
     if (isDmChannel(channelId) || typeof content !== 'string' || content.trim().length === 0) return [];
-    const { reason, emojis } = await PermissionService.checkMessage(channelId, content);
+    const { reason, emojis } = await PermissionService.checkMessage(channelId, content, authorId);
     if (reason) {
       throw new ForbiddenError(reason, { code: 'MESSAGE_BLOCKED' });
     }
@@ -493,7 +498,7 @@ export class ChatService {
     // Palabras prohibidas del servidor: el mensaje no se guarda y el autor recibe el motivo.
     // Va siempre, también con skipCheck: el WebSocket, el REST y los hilos lo mandan en true porque el permiso
     // ya se validó, pero eso no cubre el contenido. Los DMs se excluyen dentro (no tienen lista).
-    const emojis = await ChatService.assertNoBannedWords(channelId, content);
+    const emojis = await ChatService.assertNoBannedWords(channelId, content, authorId);
 
     const replyTo = replyToId == null ? undefined : await resolveReplyTo(channelId, replyToId, thread?.parentId);
 
@@ -645,7 +650,7 @@ export class ChatService {
     }
 
     // Editar no es una forma de esquivar la lista de palabras prohibidas
-    const emojis = await ChatService.assertNoBannedWords(channelId, trimmed);
+    const emojis = await ChatService.assertNoBannedWords(channelId, trimmed, authorId);
 
     const parsed = parseMentions(trimmed);
     let roleIds: string[] = [];
@@ -870,7 +875,7 @@ export class ChatService {
           throw new ForbiddenError('User does not have permission to add reactions in this channel');
         }
         if (customId) {
-          await PermissionService.getChannelEmoji(channelId, customId);
+          await PermissionService.getChannelEmoji(channelId, customId, userId);
         }
         const nextUsers = [...existing.users, userId];
         message.reactions = reactions.map((r) => (matches(r) ? withUsers(r, nextUsers) : r));
@@ -879,7 +884,7 @@ export class ChatService {
       if (!canAddReactions) {
         throw new ForbiddenError('User does not have permission to add reactions in this channel');
       }
-      const custom = customId ? await PermissionService.getChannelEmoji(channelId, customId) : undefined;
+      const custom = customId ? await PermissionService.getChannelEmoji(channelId, customId, userId) : undefined;
       message.reactions = [
         ...reactions,
         custom
