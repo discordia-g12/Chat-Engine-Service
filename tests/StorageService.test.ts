@@ -11,6 +11,8 @@ import {
 import { PayloadTooLargeError, ValidationError } from '../src/errors';
 import { fileSystem as fs } from '../src/helpers/fs';
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 describe('StorageService', () => {
   const tmpUploadDir = path.join(process.cwd(), 'tmp-test-uploads');
   process.env.UPLOAD_DIR = tmpUploadDir;
@@ -102,9 +104,48 @@ describe('StorageService', () => {
     });
   });
 
+  describe('validateContent (formato real del archivo)', () => {
+    const bytes = (...parts: (number[] | string)[]) =>
+      Buffer.concat(parts.map((part) => (typeof part === 'string' ? Buffer.from(part, 'latin1') : Buffer.from(part))));
+
+    it('reconoce cada formato permitido por sus primeros bytes', () => {
+      const cases: [string, Buffer, string][] = [
+        ['foto.jpg', bytes([0xff, 0xd8, 0xff, 0xe0]), 'image/jpeg'],
+        ['foto.jpeg', bytes([0xff, 0xd8, 0xff, 0xe1]), 'image/jpeg'],
+        ['foto.png', bytes([...PNG_SIGNATURE]), 'image/png'],
+        ['anim.gif', bytes('GIF89a'), 'image/gif'],
+        ['viejo.gif', bytes('GIF87a'), 'image/gif'],
+        ['sticker.webp', bytes('RIFF', [0x24, 0, 0, 0], 'WEBPVP8 '), 'image/webp'],
+        ['doc.pdf', bytes('%PDF-1.7\n'), 'application/pdf'],
+        ['archivo.zip', bytes([0x50, 0x4b, 0x03, 0x04]), 'application/zip'],
+        ['vacio.zip', bytes([0x50, 0x4b, 0x05, 0x06]), 'application/zip'],
+        ['notas.txt', Buffer.from('hola, ¿cómo va?\r\nsegunda línea\t'), 'text/plain'],
+        // Entre imágenes la extensión puede no coincidir: se guarda con el tipo real
+        ['descarga.jpg', bytes([...PNG_SIGNATURE]), 'image/png'],
+      ];
+      for (const [filename, data, expected] of cases) {
+        assert.strictEqual(StorageService.validateContent(filename, data), expected, filename);
+      }
+    });
+
+    it('rechaza un contenido que no coincide con la extensión, un binario desconocido o un archivo vacío', () => {
+      const cases: [string, Buffer][] = [
+        ['foto.png', bytes([0x4d, 0x5a, 0x90, 0x00])], // ejecutable de Windows renombrado
+        ['doc.pdf', bytes([0x50, 0x4b, 0x03, 0x04])], // ZIP renombrado a PDF
+        ['foto.png', bytes('%PDF-1.4')], // PDF renombrado a imagen
+        ['doc.txt', bytes('GIF89a', [0x01, 0x00, 0x01, 0x00, 0x80])], // imagen renombrada a texto
+        ['notas.txt', bytes([0x7f, 0x45, 0x4c, 0x46, 0x02])], // binario de Linux (ELF) renombrado a .txt
+        ['notas.txt', Buffer.alloc(0)],
+      ];
+      for (const [filename, data] of cases) {
+        assert.throws(() => StorageService.validateContent(filename, data), ValidationError, filename);
+      }
+    });
+  });
+
   describe('saveAttachment (local storage)', () => {
     it('should save file locally and return MessageAttachmentPayload', async () => {
-      const content = Buffer.from('hello world image content');
+      const content = Buffer.concat([PNG_SIGNATURE, Buffer.from('hello world image content')]);
       const attachment = await StorageService.saveAttachment('channel-123', {
         filename: 'avatar.png',
         mimetype: 'image/png',
@@ -145,7 +186,7 @@ describe('StorageService', () => {
       });
 
       try {
-        const content = Buffer.from('s3 image content');
+        const content = Buffer.concat([PNG_SIGNATURE, Buffer.from('s3 image content')]);
         const attachment = await StorageService.saveAttachment('channel-s3', {
           filename: 'cloud.png',
           mimetype: 'image/png',

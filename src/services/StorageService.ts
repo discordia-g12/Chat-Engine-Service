@@ -5,6 +5,7 @@ import { PayloadTooLargeError, ValidationError } from '../errors';
 import type { MessageAttachmentPayload } from './ChatService';
 import { fileSystem as fs } from '../helpers/fs';
 import { presignS3Get, s3Host, s3ObjectPath } from '../helpers/s3Presign';
+import { detectFileType, extensionMatches, type DetectedFileType } from '../helpers/fileSignature';
 
 export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
 /** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-001 de Payments §2.10). */
@@ -92,6 +93,22 @@ export class StorageService {
     }
   }
 
+  /**
+   * Revisa el contenido real del archivo (sus primeros bytes) y devuelve su tipo. Tiene que ser uno de los
+   * permitidos y corresponder a la extensión (extensionMatches): un ejecutable renombrado a .png, o un ZIP
+   * renombrado a .pdf, no pasa. El tipo que devuelve es el que se guarda en S3 y se manda a los clientes, no el que declaró el cliente.
+   */
+  static validateContent(filename: string, data: Uint8Array): DetectedFileType {
+    const detected = detectFileType(data);
+    const ext = path.extname(filename || '').toLowerCase();
+    if (!detected || !extensionMatches(detected, ext)) {
+      throw new ValidationError(
+        'El contenido del archivo no corresponde a su formato. Usá imágenes (JPG, PNG, WebP, GIF) o documentos (PDF, TXT, ZIP).'
+      );
+    }
+    return detected;
+  }
+
   private static region(): string {
     return process.env.AWS_REGION || 'us-east-1';
   }
@@ -158,6 +175,8 @@ export class StorageService {
     const { filename, mimetype, data } = file;
 
     this.validate(filename, mimetype, data.length, limit);
+    // El tipo real (no el declarado) es el que se guarda en S3 y se manda a los clientes
+    const contentType = this.validateContent(filename, data);
 
     const id = `att-${crypto.randomUUID()}`;
     const ext = path.extname(filename || '').toLowerCase();
@@ -174,7 +193,7 @@ export class StorageService {
           Bucket: bucket,
           Key: key,
           Body: data,
-          ContentType: mimetype,
+          ContentType: contentType,
           // private: lo cachea el navegador de quien lo pidió con su URL firmada, ningún intermediario
           CacheControl: 'private, max-age=31536000, immutable',
         })
@@ -189,7 +208,7 @@ export class StorageService {
         name: filename,
         url: this.signAttachmentUrl(url, channelId),
         size: data.length,
-        contentType: mimetype,
+        contentType,
       };
     }
 
@@ -207,7 +226,7 @@ export class StorageService {
       name: filename,
       url,
       size: data.length,
-      contentType: mimetype,
+      contentType,
     };
   }
 }
