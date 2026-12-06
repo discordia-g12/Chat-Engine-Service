@@ -7,14 +7,20 @@ import { fileSystem as fs } from '../helpers/fs';
 import { presignS3Get, s3Host, s3ObjectPath } from '../helpers/s3Presign';
 
 export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
-/** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-001 de Payments §2.10). */
+/** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-008 de Payments). */
 export const BOOSTED_ATTACHMENT_SIZE = 25 * 1024 * 1024;
 export const BOOSTED_ATTACHMENT_LEVEL = 2;
+/** Usuarios con Premium: adjuntos propios de hasta 50 MB, en cualquier canal o DM (ADR-011 de Payments). */
+export const PREMIUM_ATTACHMENT_SIZE = 50 * 1024 * 1024;
 /** El máximo que acepta el parser de multipart: el límite de cada pedido se aplica después, según el servidor. */
-export const MAX_UPLOAD_SIZE = BOOSTED_ATTACHMENT_SIZE;
+export const MAX_UPLOAD_SIZE = PREMIUM_ATTACHMENT_SIZE;
 
-/** Límite de un adjunto según el nivel de boost del servidor (los DMs no tienen servidor: 10 MB). */
-export function attachmentLimitFor(boostLevel = 0): number {
+/**
+ * Límite de un adjunto: el mayor entre el del servidor (nivel de boost; los DMs no tienen servidor) y el propio
+ * del autor (Premium).
+ */
+export function attachmentLimitFor(boostLevel = 0, premium = false): number {
+  if (premium) return PREMIUM_ATTACHMENT_SIZE;
   return boostLevel >= BOOSTED_ATTACHMENT_LEVEL ? BOOSTED_ATTACHMENT_SIZE : MAX_ATTACHMENT_SIZE;
 }
 

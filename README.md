@@ -128,10 +128,10 @@ el token. Los errores siguen RFC 7807 (`application/problem+json`).
 |---|---|
 | `GET`, `POST /channels/:channelId/messages` | Historial (`limit` hasta 100, `before`) y envío (`content`, `attachments`, `replyToId`) |
 | `PATCH`, `DELETE /channels/:channelId/messages/:messageId` | Editar y borrar |
-| `PUT …/messages/:messageId/reactions` | Poner o quitar una reacción (`emoji`, `emojiId`) |
+| `PUT …/messages/:messageId/reactions` | Poner o quitar una reacción (`emoji`, `emojiId`). Un emoji animado o de otro servidor sin Premium: 403 `PREMIUM_REQUIRED` |
 | `PUT`, `DELETE …/messages/:messageId/pin` · `GET /channels/:channelId/pins` | Fijados ([ADR-005](docs/ADR-005-mensajes-fijados.md)) |
 | `GET`, `POST …/messages/:messageId/thread` | Hilo (`after`, `limit`) y respuesta ([ADR-007](docs/ADR-007-hilos.md)) |
-| `POST /channels/:channelId/attachments` | Subir un archivo (multipart): imágenes, PDF, TXT o ZIP; 10 MB, 25 MB con boost nivel 2 |
+| `POST /channels/:channelId/attachments` | Subir un archivo (multipart): imágenes, PDF, TXT o ZIP; 10 MB, 25 MB con boost nivel 2, 50 MB con Premium (también en DMs) |
 | `GET /servers/:serverId/messages/search` · `GET /channels/:channelId/messages/search` | Buscar por `q` y/o `authorId` (`limit` hasta 50, `before`) ([ADR-004](docs/ADR-004-busqueda-de-mensajes.md)) |
 | `GET /unread` · `POST /channels/:channelId/read` · `POST /read-states/read-all` | No leídos y menciones ([ADR-002](docs/ADR-002-estado-de-lectura.md), [ADR-003](docs/ADR-003-menciones.md)) |
 | `GET`, `POST /conversations` · `PUT /conversations/with/:userId` | Listar DMs, mandar el primer mensaje (`recipientId`, `content`), consultar si se puede escribir |

@@ -18,7 +18,13 @@ export interface ChannelAccessResult {
   canAddReactions: boolean;
   /** Nivel de boost del servidor del canal (0 a 3; lo decide Payments). Opcional: Core anterior no lo manda. */
   boostLevel?: number;
+  /** El usuario tiene Premium (adjuntos de 50 MB). Opcional: Core anterior no lo manda. */
+  premium?: boolean;
 }
+
+/** Código de negocio de un emoji que pide Premium (animado o de otro servidor), en el 403 que ve el cliente. */
+export const PREMIUM_REQUIRED = 'PREMIUM_REQUIRED';
+const PREMIUM_REQUIRED_TYPE = 'https://discordia.app/problems/premium-required';
 
 /** Emoji personalizado activo del servidor de un canal, tal como lo guarda Chat junto a la reacción. */
 export interface ChannelEmoji {
@@ -51,6 +57,7 @@ interface AccessResponseBody {
   can_manage_messages?: boolean;
   can_add_reactions?: boolean;
   boost_level?: number;
+  premium?: boolean;
 }
 
 /** Una lista de strings, o vacía si no vino (Core anterior a #46) o no tiene esa forma. */
@@ -157,6 +164,7 @@ export class PermissionService {
           canManageMessages: body?.can_manage_messages === true,
           canAddReactions: body?.can_add_reactions === true,
           boostLevel: typeof body?.boost_level === 'number' ? body.boost_level : 0,
+          premium: body?.premium === true,
         };
       }
       case 403:
@@ -257,7 +265,8 @@ export class PermissionService {
   /**
    * Pregunta a Server-Roles si el texto se puede publicar en el canal
    * (`POST /internal/channels/{id}/check-message`): sin palabras prohibidas del servidor y con emojis personalizados
-   * (`<:nombre:id>`) que estén activos en este servidor. Lo que diga la lista se lee en cada mensaje, así que un
+   * (`<:nombre:id>`) que el autor pueda usar: los de este servidor y, con Premium, los animados y los de sus otros
+   * servidores. Lo que diga la lista se lee en cada mensaje, así que un
    * cambio rige desde el mensaje siguiente.
    *
    * @returns `reason` null si se puede publicar (con los emojis que usa); si no, el motivo para el autor
@@ -265,7 +274,7 @@ export class PermissionService {
    * @throws ForbiddenError si el servidor está suspendido
    * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
    */
-  static async checkMessage(channelId: string, content: string): Promise<MessageCheck> {
+  static async checkMessage(channelId: string, content: string, authorId?: string): Promise<MessageCheck> {
     if (!channelId) {
       throw new Error('Channel ID is required to check message content');
     }
@@ -278,7 +287,7 @@ export class PermissionService {
       response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify(authorId ? { content, user_id: authorId } : { content }),
       });
     } catch (cause) {
       throw new UpstreamUnavailableError('Failed to communicate with permission service', { cause });
@@ -321,15 +330,17 @@ export class PermissionService {
 
   /**
    * Emoji personalizado de una reacción (`GET /internal/channels/{id}/emojis/{emoji_id}`): tiene que estar activo
-   * y ser del servidor del canal. Uno eliminado o de otro servidor no se puede usar en reacciones nuevas.
+   * y poder usarlo `userId` en el canal (del servidor del canal; con Premium también animados y de sus otros
+   * servidores). Uno eliminado o ajeno no se puede usar en reacciones nuevas.
    *
-   * @throws NotFoundError si el canal o el emoji no existen, o el emoji no es de este servidor
-   * @throws ForbiddenError si el servidor está suspendido
+   * @throws NotFoundError si el canal o el emoji no existen, o el emoji es ajeno
+   * @throws ForbiddenError si el servidor está suspendido, o con code PREMIUM_REQUIRED si el emoji pide Premium
    * @throws UpstreamUnavailableError si Server-Roles no responde o responde algo inesperado
    */
-  static async getChannelEmoji(channelId: string, emojiId: string): Promise<ChannelEmoji> {
+  static async getChannelEmoji(channelId: string, emojiId: string, userId?: string): Promise<ChannelEmoji> {
     const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
-    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/emojis/${encodeURIComponent(emojiId)}`;
+    const query = userId ? `?${new URLSearchParams({ user_id: userId })}` : '';
+    const url = `${coreUrl}/internal/channels/${encodeURIComponent(channelId)}/emojis/${encodeURIComponent(emojiId)}${query}`;
 
     let response: Response;
     try {
@@ -342,6 +353,17 @@ export class PermissionService {
       throw new NotFoundError('Emoji not found');
     }
     if (response.status === 403) {
+      let problem = null as { type?: unknown } | null;
+      try {
+        problem = (await response.json()) as { type?: unknown } | null;
+      } catch {
+        problem = null;
+      }
+      if (problem?.type === PREMIUM_REQUIRED_TYPE) {
+        throw new ForbiddenError('Animated emojis and emojis from other servers require Premium', {
+          code: PREMIUM_REQUIRED,
+        });
+      }
       throw new ForbiddenError('Server is suspended');
     }
 
@@ -360,5 +382,23 @@ export class PermissionService {
       });
     }
     return { id: body.id, name: body.name, imageUrl: body.image_url, animated: body.animated === true };
+  }
+
+  /**
+   * Si el usuario tiene Premium (`GET /internal/users/{id}/premium`), para el límite de adjuntos en un DM, que no
+   * tiene canal de servidor que consultar.
+   *
+   * @returns false también si Server-Roles no responde: el adjunto se limita a 10 MB en vez de fallar
+   */
+  static async isPremium(userId: string): Promise<boolean> {
+    const coreUrl = process.env.CORE_SERVICE_URL || 'http://localhost:8000';
+    try {
+      const response = await fetch(`${coreUrl}/internal/users/${encodeURIComponent(userId)}/premium`);
+      if (response.status !== 200) return false;
+      const body = (await response.json()) as { premium?: unknown } | null;
+      return body?.premium === true;
+    } catch {
+      return false;
+    }
   }
 }

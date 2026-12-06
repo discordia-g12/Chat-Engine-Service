@@ -43,9 +43,17 @@ describe('PermissionService', () => {
       mentionableRoleIds: [],
       canManageMessages: false,
       canAddReactions: false,
-      // Core anterior no manda boost_level: nivel 0
+      // Core anterior no manda boost_level ni premium: nivel 0 y sin Premium
       boostLevel: 0,
+      premium: false,
     });
+  });
+
+  it('returns whether the user has Premium (200, premium true)', async () => {
+    mock.method(globalThis, 'fetch', async () => ok({ server_id: 'srv-1', can_send: true, premium: true }));
+
+    const result = await PermissionService.getChannelAccess('user-1', 'channel-1');
+    assert.strictEqual(result.premium, true);
   });
 
   it('returns the server boost level (200, boost_level 2)', async () => {
@@ -293,6 +301,17 @@ describe('PermissionService', () => {
       assert.deepStrictEqual((await PermissionService.checkMessage('channel-1', 'hola')).emojis, []);
     });
 
+    it('sends the author so Core applies the Premium emoji rules', async () => {
+      let sent: unknown;
+      mock.method(globalThis, 'fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+        sent = JSON.parse(String(init?.body));
+        return ok({ allowed: true, reason: null, emojis: [] });
+      });
+
+      await PermissionService.checkMessage('channel-1', '<:gol:e2>', 'user-1');
+      assert.deepStrictEqual(sent, { content: '<:gol:e2>', user_id: 'user-1' });
+    });
+
     it('returns the reason and no emojis when the message is rejected', async () => {
       mock.method(globalThis, 'fetch', async () =>
         ok({ allowed: false, reason: 'usa un emoji que no está disponible', emojis: [{ id: 'e1', name: 'a', image_url: 'u' }] })
@@ -301,6 +320,67 @@ describe('PermissionService', () => {
         reason: 'usa un emoji que no está disponible',
         emojis: [],
       });
+    });
+  });
+
+  describe('getChannelEmoji', () => {
+    const forbidden = (body: unknown) => ({ status: 403, json: async () => body }) as Response;
+
+    it('asks for the emoji as the user who reacts', async () => {
+      let calledUrl = '';
+      mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+        calledUrl = url.toString();
+        return ok({ id: 'e1', name: 'gol', image_url: 'https://cdn/g.webp', animated: true });
+      });
+
+      const emoji = await PermissionService.getChannelEmoji('channel-1', 'e1', 'user 1');
+      assert.match(calledUrl, /\/internal\/channels\/channel-1\/emojis\/e1\?user_id=user\+1$/);
+      assert.deepStrictEqual(emoji, { id: 'e1', name: 'gol', imageUrl: 'https://cdn/g.webp', animated: true });
+    });
+
+    it('an emoji that needs Premium is a 403 with code PREMIUM_REQUIRED', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        forbidden({ type: 'https://discordia.app/problems/premium-required', status: 403 })
+      );
+      await assert.rejects(PermissionService.getChannelEmoji('channel-1', 'e1', 'user-1'), {
+        name: 'ForbiddenError',
+        code: 'PREMIUM_REQUIRED',
+      });
+    });
+
+    it('any other 403 is the suspended server', async () => {
+      mock.method(globalThis, 'fetch', async () =>
+        forbidden({ type: 'https://discordia.app/problems/server-suspended', status: 403 })
+      );
+      await assert.rejects(PermissionService.getChannelEmoji('channel-1', 'e1', 'user-1'), {
+        name: 'ForbiddenError',
+        message: 'Server is suspended',
+      });
+    });
+  });
+
+  describe('isPremium', () => {
+    it('reads /internal/users/{id}/premium', async () => {
+      let calledUrl = '';
+      mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+        calledUrl = url.toString();
+        return ok({ user_id: 'user-1', premium: true, premium_until: '2099-01-01T00:00:00.000Z' });
+      });
+      assert.strictEqual(await PermissionService.isPremium('user-1'), true);
+      assert.match(calledUrl, /\/internal\/users\/user-1\/premium$/);
+    });
+
+    it('without Premium, or if Core does not answer, is false (the upload is limited, not rejected)', async () => {
+      mock.method(globalThis, 'fetch', async () => ok({ premium: false }));
+      assert.strictEqual(await PermissionService.isPremium('user-1'), false);
+      mock.restoreAll();
+      mock.method(globalThis, 'fetch', async () => ({ status: 500 }) as Response);
+      assert.strictEqual(await PermissionService.isPremium('user-1'), false);
+      mock.restoreAll();
+      mock.method(globalThis, 'fetch', async () => {
+        throw new Error('ECONNREFUSED');
+      });
+      assert.strictEqual(await PermissionService.isPremium('user-1'), false);
     });
   });
 
