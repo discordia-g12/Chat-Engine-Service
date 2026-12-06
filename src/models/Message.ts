@@ -226,6 +226,8 @@ MessageSchema.index({ channelId: 1, createdAt: -1 });
 MessageSchema.index({ channelId: 1, _id: 1 });
 // Métricas del backoffice (`/internal/metrics/messages`): rango de fechas y autores distintos sin collection scan.
 MessageSchema.index({ createdAt: 1, authorId: 1 });
+// Expediente de un usuario en el backoffice (`/internal/metrics/users/:userId`): sus mensajes por fecha.
+MessageSchema.index({ authorId: 1, createdAt: -1 });
 // Fijados de un canal (`GET /channels/:id/pins`): solo indexa los mensajes fijados.
 MessageSchema.index({ channelId: 1, pinnedAt: -1 }, { partialFilterExpression: { pinned: true } });
 // Idempotencia de los mensajes del sistema: solo indexa los que vienen de un evento.

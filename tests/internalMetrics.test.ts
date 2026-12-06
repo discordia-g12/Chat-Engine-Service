@@ -153,3 +153,88 @@ describe('GET /internal/metrics/messages', () => {
     assert.strictEqual(invalidRes.statusCode, 400);
   });
 });
+
+describe('GET /internal/metrics/users/:userId', () => {
+  let app: FastifyInstance;
+  let mongoServer: MongoMemoryServer;
+
+  before(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    process.env.MONGO_URI = mongoServer.getUri();
+    await connectDB();
+    await Message.syncIndexes();
+    app = buildApp();
+    await app.ready();
+  });
+
+  after(async () => {
+    await app.close();
+    await disconnectDB();
+    await mongoServer.stop();
+  });
+
+  beforeEach(async () => {
+    await Message.deleteMany({});
+  });
+
+  const post = (authorId: string, channelId: string, createdAt: string, extra: object = {}) =>
+    Message.create({ channelId, authorId, content: 'hola', createdAt: new Date(createdAt), ...extra });
+
+  const getUser = (userId: string, query: string, headers: Record<string, string> = {}) =>
+    app.inject({ method: 'GET', url: `/internal/metrics/users/${userId}${query}`, headers });
+
+  it('cuenta sus mensajes, borrados, canales y DMs en [from, to), y su último mensaje de cualquier fecha', async () => {
+    await post('u1', 'ch-a', '2026-11-01T00:00:00.000Z');
+    await post('u1', 'ch-a', '2026-11-02T10:00:00.000Z', { isDeleted: true, deletedAt: new Date(), content: '' });
+    await post('u1', 'ch-b', '2026-11-03T10:00:00.000Z');
+    await post('u1', 'dm-0123456789abcdef01234567', '2026-11-04T10:00:00.000Z');
+    await post('u1', 'ch-c', '2026-11-08T00:00:00.000Z'); // justo en `to`: no entra, pero es el último
+    await post('u2', 'ch-a', '2026-11-05T10:00:00.000Z'); // otro autor
+    await post('u1', 'ch-a', '2026-11-06T10:00:00.000Z', { systemEvent: 'member_join', content: '' });
+
+    const res = await getUser('u1', `?from=${FROM}&to=${TO}`);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.json(), {
+      userId: 'u1',
+      from: FROM,
+      to: TO,
+      messages: 4,
+      deletedMessages: 1,
+      channels: 2,
+      directMessages: 1,
+      lastMessageAt: '2026-11-08T00:00:00.000Z',
+    });
+  });
+
+  it('usuario que nunca escribió: todo en 0 y lastMessageAt null', async () => {
+    const res = await getUser('nadie', `?from=${FROM}&to=${TO}`);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.json(), {
+      userId: 'nadie',
+      from: FROM,
+      to: TO,
+      messages: 0,
+      deletedMessages: 0,
+      channels: 0,
+      directMessages: 0,
+      lastMessageAt: null,
+    });
+  });
+
+  it('400 con fechas inválidas o from >= to', async () => {
+    assert.strictEqual((await getUser('u1', `?to=${TO}`)).statusCode, 400);
+    assert.strictEqual((await getUser('u1', `?from=${TO}&to=${FROM}`)).statusCode, 400);
+  });
+
+  it('404 si llega por Kong', async () => {
+    const res = await getUser('u1', `?from=${FROM}&to=${TO}`, { 'x-user-id': 'u1' });
+    assert.strictEqual(res.statusCode, 404);
+  });
+
+  it('usa el índice { authorId, createdAt }', async () => {
+    const indexes = await Message.collection.indexes();
+    assert.ok(indexes.some((i) => JSON.stringify(i.key) === JSON.stringify({ authorId: 1, createdAt: -1 })));
+  });
+});
