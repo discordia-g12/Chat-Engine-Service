@@ -5,16 +5,23 @@ import { PayloadTooLargeError, ValidationError } from '../errors';
 import type { MessageAttachmentPayload } from './ChatService';
 import { fileSystem as fs } from '../helpers/fs';
 import { presignS3Get, s3Host, s3ObjectPath } from '../helpers/s3Presign';
+import { detectFileType, extensionMatches, type DetectedFileType } from '../helpers/fileSignature';
 
 export const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
-/** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-001 de Payments §2.10). */
+/** Servidores con nivel 2 de boost o más: adjuntos de hasta 25 MB para todos (ADR-008 de Payments). */
 export const BOOSTED_ATTACHMENT_SIZE = 25 * 1024 * 1024;
 export const BOOSTED_ATTACHMENT_LEVEL = 2;
+/** Usuarios con Premium: adjuntos propios de hasta 50 MB, en cualquier canal o DM (ADR-011 de Payments). */
+export const PREMIUM_ATTACHMENT_SIZE = 50 * 1024 * 1024;
 /** El máximo que acepta el parser de multipart: el límite de cada pedido se aplica después, según el servidor. */
-export const MAX_UPLOAD_SIZE = BOOSTED_ATTACHMENT_SIZE;
+export const MAX_UPLOAD_SIZE = PREMIUM_ATTACHMENT_SIZE;
 
-/** Límite de un adjunto según el nivel de boost del servidor (los DMs no tienen servidor: 10 MB). */
-export function attachmentLimitFor(boostLevel = 0): number {
+/**
+ * Límite de un adjunto: el mayor entre el del servidor (nivel de boost; los DMs no tienen servidor) y el propio
+ * del autor (Premium).
+ */
+export function attachmentLimitFor(boostLevel = 0, premium = false): number {
+  if (premium) return PREMIUM_ATTACHMENT_SIZE;
   return boostLevel >= BOOSTED_ATTACHMENT_LEVEL ? BOOSTED_ATTACHMENT_SIZE : MAX_ATTACHMENT_SIZE;
 }
 
@@ -92,6 +99,22 @@ export class StorageService {
     }
   }
 
+  /**
+   * Revisa el contenido real del archivo (sus primeros bytes) y devuelve su tipo. Tiene que ser uno de los
+   * permitidos y corresponder a la extensión (extensionMatches): un ejecutable renombrado a .png, o un ZIP
+   * renombrado a .pdf, no pasa. El tipo que devuelve es el que se guarda en S3 y se manda a los clientes, no el que declaró el cliente.
+   */
+  static validateContent(filename: string, data: Uint8Array): DetectedFileType {
+    const detected = detectFileType(data);
+    const ext = path.extname(filename || '').toLowerCase();
+    if (!detected || !extensionMatches(detected, ext)) {
+      throw new ValidationError(
+        'El contenido del archivo no corresponde a su formato. Usá imágenes (JPG, PNG, WebP, GIF) o documentos (PDF, TXT, ZIP).'
+      );
+    }
+    return detected;
+  }
+
   private static region(): string {
     return process.env.AWS_REGION || 'us-east-1';
   }
@@ -158,6 +181,8 @@ export class StorageService {
     const { filename, mimetype, data } = file;
 
     this.validate(filename, mimetype, data.length, limit);
+    // El tipo real (no el declarado) es el que se guarda en S3 y se manda a los clientes
+    const contentType = this.validateContent(filename, data);
 
     const id = `att-${crypto.randomUUID()}`;
     const ext = path.extname(filename || '').toLowerCase();
@@ -174,7 +199,7 @@ export class StorageService {
           Bucket: bucket,
           Key: key,
           Body: data,
-          ContentType: mimetype,
+          ContentType: contentType,
           // private: lo cachea el navegador de quien lo pidió con su URL firmada, ningún intermediario
           CacheControl: 'private, max-age=31536000, immutable',
         })
@@ -189,7 +214,7 @@ export class StorageService {
         name: filename,
         url: this.signAttachmentUrl(url, channelId),
         size: data.length,
-        contentType: mimetype,
+        contentType,
       };
     }
 
@@ -207,7 +232,7 @@ export class StorageService {
       name: filename,
       url,
       size: data.length,
-      contentType: mimetype,
+      contentType,
     };
   }
 }
